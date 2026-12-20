@@ -4,6 +4,7 @@
 
 #include <fcntl.h>
 #include <poll.h>
+#include <spawn.h>
 #include <signal.h>
 #include <sys/file.h>
 #include <sys/socket.h>
@@ -23,6 +24,8 @@
 #include <mutex>
 #include <stdexcept>
 #include <string>
+
+extern char** environ;
 
 namespace epub_catalog {
 namespace {
@@ -55,23 +58,22 @@ int ready(void* /*handle*/, const char* /*property*/, void* value, void* /*conte
 }
 
 bool runInitctl(const char* action, const char* job) {
-    const pid_t child = fork();
-    if (child < 0) {
-        syslog(LOG_ERR, "initctl %s %s: fork failed: %s", action, job, std::strerror(errno));
+    posix_spawn_file_actions_t actions;
+    posix_spawn_file_actions_init(&actions);
+    posix_spawn_file_actions_addopen(&actions, STDIN_FILENO, "/dev/null", O_RDWR, 0);
+    posix_spawn_file_actions_addopen(&actions, STDOUT_FILENO, "/dev/null", O_RDWR, 0);
+    posix_spawn_file_actions_addopen(&actions, STDERR_FILENO, "/dev/null", O_RDWR, 0);
+    char* arguments[] = {const_cast<char*>("initctl"),
+                         const_cast<char*>(action),
+                         const_cast<char*>(job),
+                         nullptr};
+    pid_t child = 0;
+    const int spawnResult =
+        posix_spawn(&child, "/sbin/initctl", &actions, nullptr, arguments, environ);
+    posix_spawn_file_actions_destroy(&actions);
+    if (spawnResult != 0) {
+        syslog(LOG_ERR, "initctl %s %s: spawn failed: %s", action, job, std::strerror(spawnResult));
         return false;
-    }
-    if (child == 0) {
-        const int null = open("/dev/null", O_RDWR);
-        if (null >= 0) {
-            dup2(null, STDIN_FILENO);
-            dup2(null, STDOUT_FILENO);
-            dup2(null, STDERR_FILENO);
-            if (null > STDERR_FILENO) {
-                close(null);
-            }
-        }
-        execl("/sbin/initctl", "initctl", action, job, static_cast<char*>(nullptr));
-        _exit(127);
     }
     int status = 0;
     while (waitpid(child, &status, 0) < 0) {
@@ -120,25 +122,34 @@ void startEventMonitor(BackgroundState& state) {
     if (pipe(descriptors) != 0) {
         return;
     }
-    const pid_t child = fork();
-    if (child < 0) {
+    posix_spawn_file_actions_t actions;
+    posix_spawn_file_actions_init(&actions);
+    posix_spawn_file_actions_adddup2(&actions, descriptors[1], STDOUT_FILENO);
+    posix_spawn_file_actions_addclose(&actions, descriptors[0]);
+    posix_spawn_file_actions_addclose(&actions, descriptors[1]);
+    posix_spawnattr_t attributes;
+    posix_spawnattr_init(&attributes);
+    sigset_t signals;
+    sigemptyset(&signals);
+    posix_spawnattr_setsigmask(&attributes, &signals);
+    posix_spawnattr_setflags(&attributes, POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_SETSIGMASK);
+    posix_spawnattr_setpgroup(&attributes, 0);
+    char* arguments[] = {
+        const_cast<char*>("sh"),
+        const_cast<char*>("-c"),
+        const_cast<char*>(
+            "while :; do /usr/bin/lipc-wait-event com.lab126.appmgrd appStateChange; done"),
+        nullptr};
+    pid_t child = 0;
+    const int spawnResult =
+        posix_spawn(&child, "/bin/sh", &actions, &attributes, arguments, environ);
+    posix_spawnattr_destroy(&attributes);
+    posix_spawn_file_actions_destroy(&actions);
+    close(descriptors[1]);
+    if (spawnResult != 0) {
         close(descriptors[0]);
-        close(descriptors[1]);
         return;
     }
-    if (child == 0) {
-        close(descriptors[0]);
-        dup2(descriptors[1], STDOUT_FILENO);
-        close(descriptors[1]);
-        setsid();
-        execl("/bin/sh",
-              "sh",
-              "-c",
-              "while :; do /usr/bin/lipc-wait-event com.lab126.appmgrd appStateChange; done",
-              static_cast<char*>(nullptr));
-        _exit(127);
-    }
-    close(descriptors[1]);
     const int flags = fcntl(descriptors[0], F_GETFL, 0);
     if (flags >= 0) {
         fcntl(descriptors[0], F_SETFL, flags | O_NONBLOCK);
