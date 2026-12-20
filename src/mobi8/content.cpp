@@ -58,9 +58,31 @@ private:
     std::uint64_t end_;
 };
 
+std::size_t firstDocumentEndingAfter(const std::vector<reader::ContentDocument>& documents,
+                                    std::uint64_t position) {
+    std::size_t low = 0;
+    std::size_t high = documents.size();
+    while (low < high) {
+        const std::size_t middle = low + (high - low) / 2;
+        if (documents[middle].endPosition <= position) {
+            low = middle + 1;
+        } else {
+            high = middle;
+        }
+    }
+    return low;
+}
+
 std::string extractMarkup(const reader::Book& book, std::uint64_t start, std::uint64_t end) {
     std::string result;
-    for (const auto& document : book.documents()) {
+    if (start >= end) {
+        return result;
+    }
+    const std::vector<reader::ContentDocument>& documents = book.documents();
+    for (std::size_t index = firstDocumentEndingAfter(documents, start);
+         index < documents.size() && documents[index].startPosition < end;
+         ++index) {
+        const reader::ContentDocument& document = documents[index];
         const std::uint64_t overlapStart = std::max(start, document.startPosition);
         const std::uint64_t overlapEnd = std::min(end, document.endPosition);
         if (overlapStart >= overlapEnd) {
@@ -76,18 +98,41 @@ std::string extractMarkup(const reader::Book& book, std::uint64_t start, std::ui
 
 std::string extractWordText(const reader::Book& book, std::uint64_t start, std::uint64_t end) {
     std::string result;
-    for (const auto& document : book.documents()) {
-        for (std::size_t index = 0; index < document.wordIndex.size(); ++index) {
-            const reader::WordIndex& word = document.wordIndex[index];
-            const std::uint64_t position = document.startPosition + word.start;
-            const std::uint64_t endPosition = document.startPosition + word.end;
-            if (endPosition <= start || position >= end) {
-                continue;
+    if (start >= end) {
+        return result;
+    }
+    const std::vector<reader::ContentDocument>& documents = book.documents();
+    for (std::size_t documentIndex = firstDocumentEndingAfter(documents, start);
+         documentIndex < documents.size() && documents[documentIndex].startPosition < end;
+         ++documentIndex) {
+        const reader::ContentDocument& document = documents[documentIndex];
+        if (document.wordIndex.empty()) {
+            continue;
+        }
+        std::size_t wordIndex = 0;
+        if (start > document.startPosition) {
+            const std::uint64_t localStart = start - document.startPosition;
+            std::size_t low = 0;
+            std::size_t high = document.wordIndex.size();
+            while (low < high) {
+                const std::size_t middle = low + (high - low) / 2;
+                if (document.wordIndex[middle].end <= localStart) {
+                    low = middle + 1;
+                } else {
+                    high = middle;
+                }
+            }
+            wordIndex = low;
+        }
+        for (; wordIndex < document.wordIndex.size(); ++wordIndex) {
+            const reader::WordIndex& word = document.wordIndex[wordIndex];
+            if (document.startPosition + word.start >= end) {
+                break;
             }
             if (!result.empty() && word.leadingSpace) {
                 result.push_back(' ');
             }
-            result += reader::wordText(document, index);
+            result += reader::wordText(document, wordIndex);
         }
     }
     return result;
