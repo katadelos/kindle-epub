@@ -209,7 +209,7 @@ public:
                        requestedId.c_str(),
                        resource.id.c_str(),
                        resource.mediaType.c_str(),
-                       nativePosition(resource.bytes.size()),
+                       nativePosition(resource.bytes ? resource.bytes->size() : 0),
                        static_cast<unsigned int>(SUCCESS));
             output = makeResource(resource, requestedId);
             return SUCCESS;

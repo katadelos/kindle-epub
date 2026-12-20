@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <map>
 #include <memory>
+#include <pthread.h>
 #include <string>
 #include <vector>
 
@@ -24,13 +25,14 @@ struct ResourceData {
     std::string id;
     std::string path;
     std::string mediaType;
-    std::vector<unsigned char> bytes;
+    std::shared_ptr<const std::vector<unsigned char>> bytes;
 };
 
 class Book {
 public:
     static std::shared_ptr<Book> open(const std::string& filename,
                                       const epub::ArchiveLimits& limits = epub::ArchiveLimits());
+    ~Book();
 
     const epub::Archive& archive() const {
         return *archive_;
@@ -64,8 +66,15 @@ private:
         std::string fragment;
     };
 
-    Book(const std::shared_ptr<epub::Archive>& archive, const epub::Package& package)
-        : archive_(archive), package_(package) {}
+    Book(const std::shared_ptr<epub::Archive>& archive, const epub::Package& package);
+
+    struct ResourceCacheEntry {
+        std::shared_ptr<const std::vector<unsigned char>> bytes;
+        std::uint64_t lastUse = 0;
+    };
+
+    void cacheResource(const std::string& id,
+                       const std::shared_ptr<const std::vector<unsigned char>>& bytes) const;
 
     void buildResourceIndex();
     void buildDocuments();
@@ -80,6 +89,10 @@ private:
     std::map<std::string, std::string> resourceIdByPath_;
     std::map<std::string, LinkTarget> linksByUri_;
     std::uint64_t size_{0};
+    mutable pthread_mutex_t resourceCacheMutex_;
+    mutable std::map<std::string, ResourceCacheEntry> resourceCache_;
+    mutable std::size_t resourceCacheBytes_{0};
+    mutable std::uint64_t resourceCacheTick_{0};
 };
 
 } // namespace reader

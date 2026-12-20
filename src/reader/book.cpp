@@ -15,6 +15,23 @@ namespace reader {
 namespace {
 
 const std::uint64_t kBytesPerUserLocation = 150;
+const std::size_t kMaxCachedResourceBytes = 1024 * 1024;
+const std::size_t kMaxResourceCacheBytes = 2 * 1024 * 1024;
+
+class ResourceCacheLock {
+public:
+    explicit ResourceCacheLock(pthread_mutex_t& mutex) : mutex_(mutex) {
+        pthread_mutex_lock(&mutex_);
+    }
+    ~ResourceCacheLock() {
+        pthread_mutex_unlock(&mutex_);
+    }
+    ResourceCacheLock(const ResourceCacheLock&) = delete;
+    ResourceCacheLock& operator=(const ResourceCacheLock&) = delete;
+
+private:
+    pthread_mutex_t& mutex_;
+};
 
 std::string stripQuery(const std::string& value) {
     const std::size_t query = value.find('?');
@@ -26,6 +43,15 @@ std::string mimeSuffix(const std::string& mediaType) {
 }
 
 } // namespace
+
+Book::Book(const std::shared_ptr<epub::Archive>& archive, const epub::Package& package)
+    : archive_(archive), package_(package) {
+    pthread_mutex_init(&resourceCacheMutex_, nullptr);
+}
+
+Book::~Book() {
+    pthread_mutex_destroy(&resourceCacheMutex_);
+}
 
 std::shared_ptr<Book> Book::open(const std::string& filename, const epub::ArchiveLimits& limits) {
     const std::shared_ptr<epub::Archive> archive = epub::Archive::open(filename, limits);
@@ -161,6 +187,38 @@ const ContentDocument& Book::documentByPath(const std::string& path) const {
     return documents_[found->second];
 }
 
+void Book::cacheResource(
+    const std::string& id,
+    const std::shared_ptr<const std::vector<unsigned char>>& bytes) const {
+    const std::size_t size = bytes ? bytes->size() : 0;
+    if (size > kMaxResourceCacheBytes) {
+        return;
+    }
+    ResourceCacheLock lock(resourceCacheMutex_);
+    const auto existing = resourceCache_.find(id);
+    if (existing != resourceCache_.end()) {
+        resourceCacheBytes_ -= existing->second.bytes ? existing->second.bytes->size() : 0;
+        existing->second.bytes = bytes;
+        existing->second.lastUse = ++resourceCacheTick_;
+    } else {
+        ResourceCacheEntry entry;
+        entry.bytes = bytes;
+        entry.lastUse = ++resourceCacheTick_;
+        resourceCache_.insert(std::make_pair(id, entry));
+    }
+    resourceCacheBytes_ += size;
+    while (resourceCacheBytes_ > kMaxResourceCacheBytes && !resourceCache_.empty()) {
+        auto oldest = resourceCache_.begin();
+        for (auto entry = resourceCache_.begin(); entry != resourceCache_.end(); ++entry) {
+            if (entry->second.lastUse < oldest->second.lastUse) {
+                oldest = entry;
+            }
+        }
+        resourceCacheBytes_ -= oldest->second.bytes ? oldest->second.bytes->size() : 0;
+        resourceCache_.erase(oldest);
+    }
+}
+
 ResourceData Book::readResource(const std::string& idOrUri) const {
     const std::string identifier = stripQuery(idOrUri);
     const auto found = resourcesById_.find(identifier);
@@ -172,13 +230,29 @@ ResourceData Book::readResource(const std::string& idOrUri) const {
     result.id = found->second.id;
     result.path = found->second.path;
     result.mediaType = found->second.mediaType;
-    result.bytes = archive_->read(found->second.path);
-    if (result.mediaType == "text/css") {
-        const std::string source(result.bytes.begin(), result.bytes.end());
-        const std::string rewritten = rewritePaginationCss(rewriteCssUrls(
-            source, result.path, [this](const std::string& path) { return resourceUri(path); }));
-        result.bytes.assign(rewritten.begin(), rewritten.end());
+    std::shared_ptr<const std::vector<unsigned char>> bytes;
+    {
+        ResourceCacheLock lock(resourceCacheMutex_);
+        const auto cached = resourceCache_.find(identifier);
+        if (cached != resourceCache_.end()) {
+            cached->second.lastUse = ++resourceCacheTick_;
+            bytes = cached->second.bytes;
+        }
     }
+    if (!bytes) {
+        std::vector<unsigned char> content = archive_->read(result.path);
+        if (result.mediaType == "text/css") {
+            const std::string source(content.begin(), content.end());
+            const std::string rewritten = rewritePaginationCss(rewriteCssUrls(
+                source, result.path, [this](const std::string& path) { return resourceUri(path); }));
+            content.assign(rewritten.begin(), rewritten.end());
+        }
+        bytes = std::make_shared<std::vector<unsigned char>>(std::move(content));
+        if (result.mediaType == "text/css" || bytes->size() <= kMaxCachedResourceBytes) {
+            cacheResource(identifier, bytes);
+        }
+    }
+    result.bytes = bytes;
     return result;
 }
 

@@ -340,7 +340,7 @@ void testEpub3Model() {
     }
     check(!cssId.empty() && !imageId.empty(), "resource IDs were not assigned");
     const reader::ResourceData css = book->readResource(cssId);
-    const std::string cssText(css.bytes.begin(), css.bytes.end());
+    const std::string cssText(css.bytes->begin(), css.bytes->end());
     check(cssText.find(imageId) != std::string::npos, "nested CSS resource URL was not rewritten");
     check(cssText.find("display: block") != std::string::npos &&
               cssText.find("display : inline-block") != std::string::npos &&
@@ -348,10 +348,14 @@ void testEpub3Model() {
               epub::lowercaseAscii(cssText).find("display : -webkit-inline-flex") ==
                   std::string::npos,
           "stylesheet retained a pagination-hostile flex display");
+    const reader::ResourceData cssAgain = book->readResource(cssId + "?mime=text/css");
+    check(cssAgain.bytes == css.bytes, "stylesheet cache did not reuse rewritten bytes");
     const reader::ResourceData image = book->readResource(imageId + "?mime=image/jpeg");
-    checkEqual(std::string(image.bytes.begin(), image.bytes.end()),
+    checkEqual(std::string(image.bytes->begin(), image.bytes->end()),
                std::string("JPEGDATA"),
                "resource bytes mismatch");
+    const reader::ResourceData imageAgain = book->readResource(imageId);
+    check(imageAgain.bytes == image.bytes, "resource cache did not reuse decoded bytes");
 
     bool sawNative = false;
     for (std::size_t i = 0; i < reader::wordCount(first); ++i) {
@@ -589,7 +593,7 @@ void testDeflatedArchive() {
     }
     check(!coverId.empty(), "deflated EPUB cover was not indexed");
     const reader::ResourceData cover = book->readResource(coverId);
-    checkEqual(std::string(cover.bytes.begin(), cover.bytes.end()),
+    checkEqual(std::string(cover.bytes->begin(), cover.bytes->end()),
                std::string("JPEGDATA"),
                "deflated EPUB resource mismatch");
 }

@@ -3,6 +3,7 @@
 #include "support.hpp"
 
 #include <climits>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -38,17 +39,17 @@ public:
     EpubResource(const reader::ResourceData& resource, const std::string& requestedResourceId)
         : content_(resource.bytes), resourceId_(requestedResourceId),
           mimeType_(requestedMimeType(requestedResourceId)) {
-        if (content_.size() > ULONG_MAX) {
+        if (content_ && content_->size() > ULONG_MAX) {
             throw epub::Error(epub::ErrorCode::LimitExceeded,
                               "EPUB resource exceeds the native reader size limit");
         }
     }
 
     const unsigned char* getContent() const override {
-        return content_.empty() ? nullptr : content_.data();
+        return content_ == nullptr || content_->empty() ? nullptr : content_->data();
     }
     unsigned long getContentLength() const override {
-        return nativePosition(content_.size());
+        return nativePosition(content_ == nullptr ? 0 : content_->size());
     }
     const unsigned char* getMimeType() const override {
         return mimeType_.empty() ? nullptr : bytes(mimeType_);
@@ -58,7 +59,7 @@ public:
     }
 
 private:
-    std::vector<unsigned char> content_;
+    std::shared_ptr<const std::vector<unsigned char>> content_;
     std::string resourceId_;
     std::string mimeType_;
 };
