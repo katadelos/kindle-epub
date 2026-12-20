@@ -1,4 +1,5 @@
 #include "mobi8/model.hpp"
+#include "mobi8/background.hpp"
 #include "epub/error.hpp"
 #include "providers.hpp"
 #include "support.hpp"
@@ -78,6 +79,24 @@ Mobi8SDK::Result createBookManager(Mobi8SDK::ManagedPtr<Mobi8SDK::IBookManager>&
         output.reset();
         return Mobi8SDK::FAILED_LOADING_FILE;
     }
+    class BackgroundScope {
+    public:
+        BackgroundScope() {
+            suspendBackgroundForReading();
+        }
+        ~BackgroundScope() {
+            if (active_) {
+                resumeBackgroundAfterReading();
+            }
+        }
+        void release() {
+            active_ = false;
+        }
+
+    private:
+        bool active_ = true;
+    };
+    BackgroundScope background;
     try {
         const std::shared_ptr<const reader::Book> book = reader::Book::open(path);
         if (book->size() > ULONG_MAX) {
@@ -90,6 +109,7 @@ Mobi8SDK::Result createBookManager(Mobi8SDK::ManagedPtr<Mobi8SDK::IBookManager>&
                    static_cast<unsigned long>(book->documents().size()),
                    nativePosition(book->size()));
         output.reset(new EpubBookManager(book));
+        background.release();
         return SUCCESS;
     } catch (const std::bad_alloc&) {
         output.reset();

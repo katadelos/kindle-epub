@@ -228,6 +228,7 @@ endif()
 
 set(EPUB_MOBI8_SOURCES
     src/mobi8/model.cpp
+    src/mobi8/background.cpp
     src/mobi8/content.cpp
     src/mobi8/fragments.cpp
     src/mobi8/words.cpp

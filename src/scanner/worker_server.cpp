@@ -6,12 +6,16 @@
 #include <poll.h>
 #include <signal.h>
 #include <sys/file.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/time.h>
+#include <sys/un.h>
 #include <sys/wait.h>
 #include <syslog.h>
 #include <unistd.h>
 
 #include <cerrno>
+#include <ctime>
 #include <cstdio>
 #include <cstring>
 #include <exception>
@@ -23,6 +27,8 @@
 namespace epub_catalog {
 namespace {
 const char* const service = "org.kindle.epub.scanner";
+const char* const kControlSocketPath = "/var/run/kindle-epub/reader.sock";
+const char* const kBackgroundJobs[] = {"stored", "kfxreader", "kfxview"};
 constexpr int kReadyAttempts = 100;
 constexpr useconds_t kReadyIntervalUs = 100000;
 constexpr int kDaemonTimeoutMs = 10000;
@@ -46,6 +52,239 @@ int ready(void* /*handle*/, const char* /*property*/, void* value, void* /*conte
     }
     *static_cast<int*>(value) = 1;
     return 0;
+}
+
+bool runInitctl(const char* action, const char* job) {
+    const pid_t child = fork();
+    if (child < 0) {
+        syslog(LOG_ERR, "initctl %s %s: fork failed: %s", action, job, std::strerror(errno));
+        return false;
+    }
+    if (child == 0) {
+        const int null = open("/dev/null", O_RDWR);
+        if (null >= 0) {
+            dup2(null, STDIN_FILENO);
+            dup2(null, STDOUT_FILENO);
+            dup2(null, STDERR_FILENO);
+            if (null > STDERR_FILENO) {
+                close(null);
+            }
+        }
+        execl("/sbin/initctl", "initctl", action, job, static_cast<char*>(nullptr));
+        _exit(127);
+    }
+    int status = 0;
+    while (waitpid(child, &status, 0) < 0) {
+        if (errno != EINTR) {
+            syslog(LOG_ERR, "initctl %s %s: wait failed: %s", action, job, std::strerror(errno));
+            return false;
+        }
+    }
+    const bool ok = WIFEXITED(status) && WEXITSTATUS(status) == 0;
+    if (!ok) {
+        syslog(LOG_WARNING, "initctl %s %s failed: status=%d", action, job, status);
+    }
+    return ok;
+}
+
+struct BackgroundState {
+    bool suspended = false;
+    std::time_t suspendedAt = 0;
+    bool readerSeen = false;
+    pid_t monitorPid = -1;
+    int monitorFd = -1;
+    std::string eventBuffer;
+};
+
+void startBackgroundServices(BackgroundState& state);
+
+void stopEventMonitor(BackgroundState& state) {
+    if (state.monitorFd >= 0) {
+        close(state.monitorFd);
+        state.monitorFd = -1;
+    }
+    if (state.monitorPid > 0) {
+        kill(-state.monitorPid, SIGTERM);
+        kill(state.monitorPid, SIGTERM);
+        int status = 0;
+        while (waitpid(state.monitorPid, &status, 0) < 0 && errno == EINTR) {
+        }
+        state.monitorPid = -1;
+    }
+    state.eventBuffer.clear();
+    state.readerSeen = false;
+}
+
+void startEventMonitor(BackgroundState& state) {
+    int descriptors[2] = {-1, -1};
+    if (pipe(descriptors) != 0) {
+        return;
+    }
+    const pid_t child = fork();
+    if (child < 0) {
+        close(descriptors[0]);
+        close(descriptors[1]);
+        return;
+    }
+    if (child == 0) {
+        close(descriptors[0]);
+        dup2(descriptors[1], STDOUT_FILENO);
+        close(descriptors[1]);
+        setsid();
+        execl("/bin/sh",
+              "sh",
+              "-c",
+              "while :; do /usr/bin/lipc-wait-event com.lab126.appmgrd appStateChange; done",
+              static_cast<char*>(nullptr));
+        _exit(127);
+    }
+    close(descriptors[1]);
+    const int flags = fcntl(descriptors[0], F_GETFL, 0);
+    if (flags >= 0) {
+        fcntl(descriptors[0], F_SETFL, flags | O_NONBLOCK);
+    }
+    state.monitorPid = child;
+    state.monitorFd = descriptors[0];
+    state.eventBuffer.clear();
+    state.readerSeen = false;
+}
+
+bool handleEventLine(BackgroundState& state, const std::string& line) {
+    if (!state.suspended) {
+        return false;
+    }
+    const bool isReader = line.find("com.lab126.booklet.reader") != std::string::npos;
+    if (isReader) {
+        if (line.find("\"go\"") != std::string::npos ||
+            line.find("\"start\"") != std::string::npos) {
+            state.readerSeen = true;
+            return false;
+        }
+        if (line.find("\"pause\"") != std::string::npos ||
+            line.find("\"stop\"") != std::string::npos ||
+            line.find("\"unload\"") != std::string::npos) {
+            syslog(LOG_INFO, "reader paused/stopped; restoring background services");
+            startBackgroundServices(state);
+            return true;
+        }
+        return false;
+    }
+    if (state.readerSeen && line.find("\"go\"") != std::string::npos) {
+        syslog(LOG_INFO, "reader left foreground; restoring background services");
+        startBackgroundServices(state);
+        return true;
+    }
+    return false;
+}
+
+void drainMonitorEvents(BackgroundState& state) {
+    if (state.monitorFd < 0) {
+        return;
+    }
+    char buffer[256];
+    ssize_t count = 0;
+    while ((count = read(state.monitorFd, buffer, sizeof(buffer))) > 0) {
+        state.eventBuffer.append(buffer, static_cast<std::size_t>(count));
+    }
+    if (count == 0) {
+        close(state.monitorFd);
+        state.monitorFd = -1;
+    }
+    while (state.monitorFd >= 0) {
+        const std::size_t newline = state.eventBuffer.find('\n');
+        if (newline == std::string::npos) {
+            break;
+        }
+        const std::string line = state.eventBuffer.substr(0, newline);
+        state.eventBuffer.erase(0, newline + 1);
+        if (handleEventLine(state, line)) {
+            break;
+        }
+    }
+}
+
+void stopBackgroundServices(BackgroundState& state) {
+    if (state.suspended) {
+        return;
+    }
+    syslog(LOG_INFO, "suspending Kindle Store and KFX services for EPUB reading");
+    for (const char* job : kBackgroundJobs) {
+        runInitctl("stop", job);
+    }
+    state.suspended = true;
+    state.suspendedAt = std::time(nullptr);
+    startEventMonitor(state);
+    // ReaderBooklet asks for its BookManager after appmgrd emits the reader
+    // go event, so the monitor cannot observe that event. The suspended state
+    // itself proves the reader is active until a pause/stop/other-app event.
+    state.readerSeen = true;
+}
+
+void startBackgroundServices(BackgroundState& state) {
+    if (!state.suspended) {
+        return;
+    }
+    stopEventMonitor(state);
+    syslog(LOG_INFO, "restoring Kindle Store and KFX services after EPUB reading");
+    for (const char* job : kBackgroundJobs) {
+        runInitctl("start", job);
+    }
+    state.suspended = false;
+}
+
+int openControlSocket() {
+    const int descriptor = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (descriptor < 0) {
+        syslog(LOG_ERR, "reader control socket: %s", std::strerror(errno));
+        return -1;
+    }
+    const int descriptorFlags = fcntl(descriptor, F_GETFD, 0);
+    if (descriptorFlags >= 0) {
+        fcntl(descriptor, F_SETFD, descriptorFlags | FD_CLOEXEC);
+    }
+    struct sockaddr_un address = {};
+    address.sun_family = AF_UNIX;
+    std::strncpy(address.sun_path, kControlSocketPath, sizeof(address.sun_path) - 1);
+    unlink(kControlSocketPath);
+    if (bind(descriptor, reinterpret_cast<const struct sockaddr*>(&address), sizeof(address)) !=
+            0 ||
+        chmod(kControlSocketPath, 0666) != 0 || listen(descriptor, 4) != 0) {
+        syslog(LOG_ERR, "reader control socket setup: %s", std::strerror(errno));
+        unlink(kControlSocketPath);
+        close(descriptor);
+        return -1;
+    }
+    const int statusFlags = fcntl(descriptor, F_GETFL, 0);
+    if (statusFlags >= 0) {
+        fcntl(descriptor, F_SETFL, statusFlags | O_NONBLOCK);
+    }
+    return descriptor;
+}
+
+void handleControlClient(int client, BackgroundState& state) {
+    struct timeval timeout = {};
+    timeout.tv_sec = 2;
+    timeout.tv_usec = 0;
+    setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
+    char buffer[32] = {};
+    const ssize_t count = recv(client, buffer, sizeof(buffer) - 1, 0);
+    if (count > 0) {
+        std::string command(buffer, static_cast<std::size_t>(count));
+        while (!command.empty() &&
+               (command.back() == '\n' || command.back() == '\r' || command.back() == ' ')) {
+            command.pop_back();
+        }
+        if (command == "suspend") {
+            stopBackgroundServices(state);
+            (void)send(client, "ok\n", 3, 0);
+        } else if (command == "resume") {
+            startBackgroundServices(state);
+            (void)send(client, "ok\n", 3, 0);
+        } else {
+            (void)send(client, "err\n", 4, 0);
+        }
+    }
+    close(client);
 }
 
 int change(void* /*handle*/, const char* property, void* value, void* /*context*/) {
@@ -134,11 +373,51 @@ int run(int readyFd) {
             readyFd = -1;
         }
         syslog(LOG_INFO, "ready: %s", service);
-        struct pollfd signalWaiter = {signalPipe[0], POLLIN, 0};
+        const int controlSocket = openControlSocket();
+        BackgroundState background;
+        struct pollfd waiters[3] = {
+            {signalPipe[0], POLLIN, 0}, {controlSocket, POLLIN, 0}, {-1, POLLIN, 0}};
         while (stopped == 0) {
-            if (poll(&signalWaiter, 1, -1) < 0 && errno != EINTR) {
+            waiters[0].revents = 0;
+            waiters[1].revents = 0;
+            waiters[2].revents = 0;
+            waiters[2].fd = background.monitorFd;
+            const int polled = poll(waiters, 3, 1000);
+            if (polled < 0) {
+                if (errno == EINTR) {
+                    continue;
+                }
                 throw std::runtime_error("EPUB scanner signal wait failed");
             }
+            if ((waiters[0].revents & POLLIN) != 0) {
+                char byte = 0;
+                while (read(signalPipe[0], &byte, 1) > 0) {
+                }
+                break;
+            }
+            if (controlSocket >= 0 && (waiters[1].revents & POLLIN) != 0) {
+                for (;;) {
+                    const int client = accept(controlSocket, nullptr, nullptr);
+                    if (client < 0) {
+                        if (errno == EINTR) {
+                            continue;
+                        }
+                        break;
+                    }
+                    handleControlClient(client, background);
+                }
+            }
+            if (background.monitorFd >= 0 &&
+                (waiters[2].revents & (POLLIN | POLLHUP | POLLERR)) != 0) {
+                drainMonitorEvents(background);
+            }
+        }
+        if (background.suspended) {
+            startBackgroundServices(background);
+        }
+        if (controlSocket >= 0) {
+            close(controlSocket);
+            unlink(kControlSocketPath);
         }
         result = 0;
     } catch (const std::exception& error) {
