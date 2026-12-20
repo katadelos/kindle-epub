@@ -49,6 +49,10 @@ public:
     std::uint64_t size() const {
         return size_;
     }
+    const std::string& sourcePath() const {
+        return archive_->filename();
+    }
+    void releaseContent();
 
     const ContentDocument& documentForPosition(std::uint64_t position) const;
     const ContentDocument& documentByPath(const std::string& path) const;

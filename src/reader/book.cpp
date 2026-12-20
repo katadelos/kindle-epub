@@ -2,6 +2,7 @@
 #include "reader/css.hpp"
 
 #include <algorithm>
+#include <malloc.h>
 #include <iomanip>
 #include <limits>
 #include <sstream>
@@ -59,7 +60,25 @@ std::shared_ptr<Book> Book::open(const std::string& filename, const epub::Archiv
     std::shared_ptr<Book> book(new Book(archive, package));
     book->buildResourceIndex();
     book->buildDocuments();
+    malloc_trim(0);
     return book;
+}
+
+void Book::releaseContent() {
+    for (auto& document : documents_) {
+        std::string().swap(document.skeleton);
+        std::string().swap(document.fragment);
+        std::string().swap(document.plainText);
+        std::vector<WordIndex>().swap(document.wordIndex);
+        document.anchorOffsets.clear();
+    }
+    std::vector<ContentDocument>().swap(documents_);
+    documentIndexByPath_.clear();
+    linksByUri_.clear();
+    ResourceCacheLock lock(resourceCacheMutex_);
+    resourceCache_.clear();
+    resourceCacheBytes_ = 0;
+    malloc_trim(0);
 }
 
 void Book::buildResourceIndex() {
