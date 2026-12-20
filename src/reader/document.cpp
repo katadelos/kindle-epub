@@ -266,7 +266,8 @@ ContentDocument parseContentDocument(const std::string& archivePath,
                                      std::uint32_t index,
                                      std::uint64_t& nextAid,
                                      const InternalLinkMapper& internalLinkMapper,
-                                     const ResourceLinkMapper& resourceLinkMapper) {
+                                     const ResourceLinkMapper& resourceLinkMapper,
+                                     bool buildWordIndex) {
     const std::string canonicalPath = epub::canonicalArchivePath(archivePath);
     if (!internalLinkMapper || !resourceLinkMapper) {
         throw epub::Error(epub::ErrorCode::InvalidDocument,
@@ -317,7 +318,11 @@ ContentDocument parseContentDocument(const std::string& archivePath,
     result.fragmentInsertionOffset = result.skeleton.size();
     result.skeleton += "</body></html>";
 
-    indexDocumentText(result);
+    if (buildWordIndex) {
+        indexDocumentText(result);
+    } else {
+        indexDocumentAnchors(result);
+    }
     return result;
 }
 

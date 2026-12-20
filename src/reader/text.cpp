@@ -245,7 +245,7 @@ void extractText(ContentDocument& result) {
 }
 
 } // namespace
-void indexDocumentText(ContentDocument& document) {
+void indexDocumentAnchors(ContentDocument& document) {
     if (document.fragment.size() > 0xffffffffULL) {
         throw epub::Error(epub::ErrorCode::LimitExceeded,
                           "EPUB content document exceeds the word-index limit");
@@ -254,6 +254,10 @@ void indexDocumentText(ContentDocument& document) {
     document.plainText.clear();
     document.wordIndex.clear();
     extractAnchors(document.fragment, document.anchorOffsets);
+}
+
+void indexDocumentText(ContentDocument& document) {
+    indexDocumentAnchors(document);
     extractText(document);
 }
 

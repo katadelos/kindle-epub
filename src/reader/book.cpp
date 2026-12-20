@@ -48,9 +48,11 @@ std::string mimeSuffix(const std::string& mediaType) {
 Book::Book(const std::shared_ptr<epub::Archive>& archive, const epub::Package& package)
     : archive_(archive), package_(package) {
     pthread_mutex_init(&resourceCacheMutex_, nullptr);
+    pthread_mutex_init(&documentMutex_, nullptr);
 }
 
 Book::~Book() {
+    pthread_mutex_destroy(&documentMutex_);
     pthread_mutex_destroy(&resourceCacheMutex_);
 }
 
@@ -65,16 +67,20 @@ std::shared_ptr<Book> Book::open(const std::string& filename, const epub::Archiv
 }
 
 void Book::releaseContent() {
-    for (auto& document : documents_) {
-        std::string().swap(document.skeleton);
-        std::string().swap(document.fragment);
-        std::string().swap(document.plainText);
-        std::vector<WordIndex>().swap(document.wordIndex);
-        document.anchorOffsets.clear();
+    {
+        ResourceCacheLock lock(documentMutex_);
+        for (auto& document : documents_) {
+            std::string().swap(document.skeleton);
+            std::string().swap(document.fragment);
+            std::string().swap(document.plainText);
+            std::vector<WordIndex>().swap(document.wordIndex);
+            document.anchorOffsets.clear();
+        }
+        std::vector<ContentDocument>().swap(documents_);
+        documentIndexByPath_.clear();
+        linksByUri_.clear();
+        linkUriByTarget_.clear();
     }
-    std::vector<ContentDocument>().swap(documents_);
-    documentIndexByPath_.clear();
-    linksByUri_.clear();
     ResourceCacheLock lock(resourceCacheMutex_);
     resourceCache_.clear();
     resourceCacheBytes_ = 0;
@@ -117,15 +123,16 @@ std::string Book::resourceUri(const std::string& path) const {
     return identifier + mimeSuffix(resourcesById_.at(identifier).mediaType);
 }
 
-std::string Book::linkUri(const std::string& path, const std::string& fragment) {
+std::string Book::linkUri(const std::string& path, const std::string& fragment) const {
     const LinkTarget target{epub::canonicalArchivePath(path), fragment};
-    for (const auto& entry : linksByUri_) {
-        if (entry.second.path == target.path && entry.second.fragment == target.fragment) {
-            return entry.first;
-        }
+    const std::pair<std::string, std::string> key(target.path, target.fragment);
+    const auto existing = linkUriByTarget_.find(key);
+    if (existing != linkUriByTarget_.end()) {
+        return existing->second;
     }
     const std::string uri = "kindle:epub-link:" + std::to_string(linksByUri_.size() + 1);
     linksByUri_.emplace(uri, target);
+    linkUriByTarget_.emplace(key, uri);
     return uri;
 }
 
@@ -134,6 +141,7 @@ void Book::buildDocuments() {
     std::uint64_t cursor = 0;
     std::uint64_t nextAid = 0;
     for (const auto& spine : package_.spine()) {
+        const std::uint64_t aidStart = nextAid;
         ContentDocument document = parseContentDocument(
             spine.path,
             archive_->readText(spine.path),
@@ -142,7 +150,9 @@ void Book::buildDocuments() {
             [this](const std::string& path, const std::string& fragment) {
                 return linkUri(path, fragment);
             },
-            [this](const std::string& path) { return resourceUri(path); });
+            [this](const std::string& path) { return resourceUri(path); },
+            false);
+        document.aidStart = aidStart;
         const std::size_t insertion = document.fragmentInsertionOffset;
         if (insertion > document.skeleton.size()) {
             throw epub::Error(epub::ErrorCode::InvalidDocument,
@@ -154,17 +164,23 @@ void Book::buildDocuments() {
             throw epub::Error(epub::ErrorCode::LimitExceeded,
                               "EPUB content position space overflowed");
         }
+        const std::size_t skeletonSize = document.skeleton.size();
+        const std::size_t fragmentSize = document.fragment.size();
         document.startPosition = cursor + insertion;
-        document.endPosition = document.startPosition + document.fragment.size();
-        // Word text is decoded on demand from wordIndex; plain text is only
-        // needed by the parser tests and would otherwise double book memory.
-        std::string().swap(document.plainText);
+        document.endPosition = document.startPosition + fragmentSize;
         for (auto& anchor : document.anchorOffsets) {
             anchor.second += document.startPosition;
         }
+        // Keep only the lightweight position/anchor metadata. Chapter content
+        // and its word index are rebuilt lazily when that document is used.
+        std::string().swap(document.skeleton);
+        std::string().swap(document.fragment);
+        std::string().swap(document.plainText);
+        std::vector<WordIndex>().swap(document.wordIndex);
+        document.loaded = false;
         documentIndexByPath_.insert(std::make_pair(document.path, documents_.size()));
-        cursor += document.skeleton.size();
-        cursor += document.fragment.size();
+        cursor += skeletonSize;
+        cursor += fragmentSize;
         documents_.push_back(std::move(document));
     }
     if (documents_.empty()) {
@@ -172,6 +188,31 @@ void Book::buildDocuments() {
                           "EPUB contains no renderable spine documents");
     }
     size_ = cursor;
+}
+
+void Book::ensureDocumentLoaded(std::size_t index) const {
+    ResourceCacheLock lock(documentMutex_);
+    if (index >= documents_.size() || documents_[index].loaded) {
+        return;
+    }
+    ContentDocument& document = documents_[index];
+    std::uint64_t nextAid = document.aidStart;
+    ContentDocument parsed = parseContentDocument(
+        document.path,
+        archive_->readText(document.path),
+        document.index,
+        nextAid,
+        [this](const std::string& path, const std::string& fragment) {
+            return linkUri(path, fragment);
+        },
+        [this](const std::string& path) { return resourceUri(path); },
+        true);
+    parsed.aidStart = document.aidStart;
+    parsed.startPosition = document.startPosition;
+    parsed.endPosition = document.endPosition;
+    parsed.anchorOffsets = document.anchorOffsets;
+    parsed.loaded = true;
+    document = std::move(parsed);
 }
 
 const ContentDocument& Book::documentForPosition(std::uint64_t position) const {

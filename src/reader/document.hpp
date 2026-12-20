@@ -41,6 +41,8 @@ struct ContentDocument {
     std::map<std::string, std::uint64_t> anchorOffsets;
     std::uint64_t startPosition = 0;
     std::uint64_t endPosition = 0;
+    std::uint64_t aidStart = 0;
+    bool loaded = true;
 };
 
 // nextAid is shared by every spine document so generated XPath targets stay unique.
@@ -49,7 +51,8 @@ ContentDocument parseContentDocument(const std::string& archivePath,
                                      std::uint32_t index,
                                      std::uint64_t& nextAid,
                                      const InternalLinkMapper& internalLinkMapper,
-                                     const ResourceLinkMapper& resourceLinkMapper);
+                                     const ResourceLinkMapper& resourceLinkMapper,
+                                     bool buildWordIndex = true);
 
 } // namespace reader
 

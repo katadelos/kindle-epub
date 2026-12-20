@@ -6,6 +6,7 @@
 #include <memory>
 #include <pthread.h>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "epub/archive.hpp"
@@ -54,6 +55,7 @@ public:
     }
     void releaseContent();
 
+    void ensureDocumentLoaded(std::size_t index) const;
     const ContentDocument& documentForPosition(std::uint64_t position) const;
     const ContentDocument& documentByPath(const std::string& path) const;
     ResourceData readResource(const std::string& idOrUri) const;
@@ -83,17 +85,19 @@ private:
     void buildResourceIndex();
     void buildDocuments();
     std::string resourceUri(const std::string& path) const;
-    std::string linkUri(const std::string& path, const std::string& fragment);
+    std::string linkUri(const std::string& path, const std::string& fragment) const;
 
     std::shared_ptr<epub::Archive> archive_;
     epub::Package package_;
-    std::vector<ContentDocument> documents_;
+    mutable std::vector<ContentDocument> documents_;
     std::map<std::string, std::size_t> documentIndexByPath_;
     std::map<std::string, ResourceRecord> resourcesById_;
     std::map<std::string, std::string> resourceIdByPath_;
-    std::map<std::string, LinkTarget> linksByUri_;
+    mutable std::map<std::string, LinkTarget> linksByUri_;
+    mutable std::map<std::pair<std::string, std::string>, std::string> linkUriByTarget_;
     std::uint64_t size_{0};
     mutable pthread_mutex_t resourceCacheMutex_;
+    mutable pthread_mutex_t documentMutex_;
     mutable std::map<std::string, ResourceCacheEntry> resourceCache_;
     mutable std::size_t resourceCacheBytes_{0};
     mutable std::uint64_t resourceCacheTick_{0};

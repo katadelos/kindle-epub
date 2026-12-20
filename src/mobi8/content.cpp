@@ -82,6 +82,7 @@ std::string extractMarkup(const reader::Book& book, std::uint64_t start, std::ui
     for (std::size_t index = firstDocumentEndingAfter(documents, start);
          index < documents.size() && documents[index].startPosition < end;
          ++index) {
+        book.ensureDocumentLoaded(index);
         const reader::ContentDocument& document = documents[index];
         const std::uint64_t overlapStart = std::max(start, document.startPosition);
         const std::uint64_t overlapEnd = std::min(end, document.endPosition);
@@ -105,6 +106,7 @@ std::string extractWordText(const reader::Book& book, std::uint64_t start, std::
     for (std::size_t documentIndex = firstDocumentEndingAfter(documents, start);
          documentIndex < documents.size() && documents[documentIndex].startPosition < end;
          ++documentIndex) {
+        book.ensureDocumentLoaded(documentIndex);
         const reader::ContentDocument& document = documents[documentIndex];
         if (document.wordIndex.empty()) {
             continue;
@@ -156,6 +158,7 @@ public:
         try {
             const reader::ContentDocument& document = book_->documentForPosition(position);
             const std::size_t index = document.index;
+            book_->ensureDocumentLoaded(index);
             EPUB_TRACE(LOG_INFO,
                        "getFragment position=%lu -> index=%lu id=%lu range=%lu-%lu",
                        position,
@@ -176,6 +179,7 @@ public:
         }
     }
     Result getSkeleton(ManagedPtr<ISkeleton>& output, unsigned long skeletonId) override {
+        book_->ensureDocumentLoaded(skeletonId);
         if (skeletonId >= book_->documents().size()) {
             EPUB_TRACE(LOG_ERR,
                        "getSkeleton id=%lu unavailable count=%lu status=%u",

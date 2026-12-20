@@ -34,7 +34,9 @@ private:
 class EpubSkeleton final : public ISkeleton {
 public:
     EpubSkeleton(const std::shared_ptr<const reader::Book>& book, std::size_t index)
-        : book_(book), document_(book->documents().at(index)) {}
+        : book_(book), document_(book->documents().at(index)) {
+        book->ensureDocumentLoaded(index);
+    }
 
     unsigned long id() const override {
         return document_.index;
@@ -128,6 +130,7 @@ public:
             return FRAGMENT_NOT_AVAILABLE;
         }
         if (!previous_) {
+            book_->ensureDocumentLoaded(document_.index - 1);
             const auto& previous = book_->documents()[document_.index - 1];
             previous_.reset(new EpubFragment(book_, previous, previous.startPosition));
         }
@@ -141,6 +144,7 @@ public:
             return FRAGMENT_NOT_AVAILABLE;
         }
         if (!next_) {
+            book_->ensureDocumentLoaded(document_.index + 1);
             const auto& next = book_->documents()[document_.index + 1];
             next_.reset(new EpubFragment(book_, next, next.startPosition));
         }
@@ -161,11 +165,13 @@ private:
 
 Mobi8SDK::ManagedPtr<Mobi8SDK::ISkeleton>
 makeSkeleton(const std::shared_ptr<const reader::Book>& book, std::size_t index) {
+    book->ensureDocumentLoaded(index);
     return Mobi8SDK::ManagedPtr<Mobi8SDK::ISkeleton>(new EpubSkeleton(book, index));
 }
 
 Mobi8SDK::ManagedPtr<Mobi8SDK::IFragment> makeFragment(
     const std::shared_ptr<const reader::Book>& book, std::size_t index, std::uint64_t position) {
+    book->ensureDocumentLoaded(index);
     return Mobi8SDK::ManagedPtr<Mobi8SDK::IFragment>(
         new EpubFragment(book, book->documents().at(index), position));
 }

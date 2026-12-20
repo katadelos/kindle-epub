@@ -105,6 +105,7 @@ private:
             }
         }
         for (std::size_t document = low; document < documents.size(); ++document) {
+            book_->ensureDocumentLoaded(document);
             const reader::ContentDocument& content = documents[document];
             if (content.wordIndex.empty()) {
                 continue;
@@ -148,6 +149,7 @@ private:
             }
         }
         for (std::size_t document = low; document > 0; --document) {
+            book_->ensureDocumentLoaded(document - 1);
             const reader::ContentDocument& content = documents[document - 1];
             if (content.wordIndex.empty()) {
                 continue;
@@ -180,12 +182,14 @@ private:
     void advance() {
         const std::vector<reader::ContentDocument>& documents = book_->documents();
         if (forward_) {
+            book_->ensureDocumentLoaded(documentIndex_);
             if (wordIndex_ + 1 < documents[documentIndex_].wordIndex.size()) {
                 ++wordIndex_;
                 return;
             }
             for (std::size_t document = documentIndex_ + 1; document < documents.size();
                  ++document) {
+                book_->ensureDocumentLoaded(document);
                 if (!documents[document].wordIndex.empty()) {
                     documentIndex_ = document;
                     wordIndex_ = 0;
@@ -198,6 +202,7 @@ private:
                 return;
             }
             for (std::size_t document = documentIndex_; document > 0; --document) {
+                book_->ensureDocumentLoaded(document - 1);
                 const reader::ContentDocument& previous = documents[document - 1];
                 if (!previous.wordIndex.empty()) {
                     documentIndex_ = document - 1;
@@ -210,6 +215,7 @@ private:
     }
 
     reader::Word wordFor(std::size_t document, std::size_t index) const {
+        book_->ensureDocumentLoaded(document);
         return reader::wordAt(book_->documents()[document], index);
     }
 

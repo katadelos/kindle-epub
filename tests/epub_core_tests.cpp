@@ -262,6 +262,8 @@ void testEpub3Model() {
     checkEqual(book->documents().size(), std::size_t(2), "spine document count mismatch");
     check(book->size() > 0, "book byte-position space is empty");
 
+    book->ensureDocumentLoaded(0);
+    book->ensureDocumentLoaded(1);
     const reader::ContentDocument& first = book->documents()[0];
     const reader::ContentDocument& second = book->documents()[1];
     check(first.skeleton.find("<body aid=\"0\"") != std::string::npos,
