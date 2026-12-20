@@ -42,28 +42,20 @@ public:
                      std::uint64_t position,
                      bool forward)
         : book_(book), forward_(forward) {
-        for (std::size_t document = 0; document < book_->documents().size(); ++document) {
-            const std::size_t count = book_->documents()[document].wordIndex.size();
-            for (std::size_t index = 0; index < count; ++index) {
-                WordRef ref = {static_cast<std::uint32_t>(document),
-                               static_cast<std::uint32_t>(index)};
-                words_.push_back(ref);
-            }
-        }
         seek(position);
     }
 
     bool hasNext() override {
-        return cursor_ >= 0 && cursor_ < static_cast<std::ptrdiff_t>(words_.size());
+        return valid_;
     }
 
     Result next(ManagedPtr<IWord>& output) override {
-        if (!hasNext()) {
+        if (!valid_) {
             output.reset();
             return WORD_END;
         }
-        output.reset(new EpubWord(wordFor(words_[static_cast<std::size_t>(cursor_)])));
-        cursor_ += forward_ ? 1 : -1;
+        output.reset(new EpubWord(wordFor(documentIndex_, wordIndex_)));
+        advance();
         return SUCCESS;
     }
 
@@ -72,10 +64,10 @@ public:
         if (count < 0) {
             return Mobi8SDK::INVALID_INDEX;
         }
-        for (int i = 0; i < count && hasNext(); ++i) {
+        for (int i = 0; i < count && valid_; ++i) {
             output.push_back(ManagedPtr<IWord>(
-                new EpubWord(wordFor(words_[static_cast<std::size_t>(cursor_)]))));
-            cursor_ += forward_ ? 1 : -1;
+                new EpubWord(wordFor(documentIndex_, wordIndex_))));
+            advance();
         }
         return output.empty() && count != 0 ? WORD_END : SUCCESS;
     }
@@ -85,7 +77,7 @@ public:
             return Mobi8SDK::POSITION_OUT_OF_BOUND;
         }
         seek(position);
-        return hasNext() ? SUCCESS : WORD_END;
+        return valid_ ? SUCCESS : WORD_END;
     }
 
     // Stock Mobi8WordIterator returns 1. KRF consumes this appended ABI slot
@@ -96,50 +88,136 @@ public:
 
 private:
     void seek(std::uint64_t position) {
+        valid_ = forward_ ? findFirstAfter(position) : findLastAtOrBefore(position);
+    }
+
+    // Position the cursor at the first word whose end is after position.
+    bool findFirstAfter(std::uint64_t position) {
+        const std::vector<reader::ContentDocument>& documents = book_->documents();
+        std::size_t low = 0;
+        std::size_t high = documents.size();
+        while (low < high) {
+            const std::size_t middle = low + (high - low) / 2;
+            if (documents[middle].endPosition <= position) {
+                low = middle + 1;
+            } else {
+                high = middle;
+            }
+        }
+        for (std::size_t document = low; document < documents.size(); ++document) {
+            const reader::ContentDocument& content = documents[document];
+            if (content.wordIndex.empty()) {
+                continue;
+            }
+            if (content.startPosition > position) {
+                documentIndex_ = document;
+                wordIndex_ = 0;
+                return true;
+            }
+            const std::uint64_t local = position - content.startPosition;
+            std::size_t wordLow = 0;
+            std::size_t wordHigh = content.wordIndex.size();
+            while (wordLow < wordHigh) {
+                const std::size_t middle = wordLow + (wordHigh - wordLow) / 2;
+                if (content.wordIndex[middle].end <= local) {
+                    wordLow = middle + 1;
+                } else {
+                    wordHigh = middle;
+                }
+            }
+            if (wordLow < content.wordIndex.size()) {
+                documentIndex_ = document;
+                wordIndex_ = wordLow;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // Position the cursor at the last word whose start is at or before position.
+    bool findLastAtOrBefore(std::uint64_t position) {
+        const std::vector<reader::ContentDocument>& documents = book_->documents();
+        std::size_t low = 0;
+        std::size_t high = documents.size();
+        while (low < high) {
+            const std::size_t middle = low + (high - low) / 2;
+            if (documents[middle].startPosition <= position) {
+                low = middle + 1;
+            } else {
+                high = middle;
+            }
+        }
+        for (std::size_t document = low; document > 0; --document) {
+            const reader::ContentDocument& content = documents[document - 1];
+            if (content.wordIndex.empty()) {
+                continue;
+            }
+            if (content.endPosition <= position) {
+                documentIndex_ = document - 1;
+                wordIndex_ = content.wordIndex.size() - 1;
+                return true;
+            }
+            const std::uint64_t local = position - content.startPosition;
+            std::size_t wordLow = 0;
+            std::size_t wordHigh = content.wordIndex.size();
+            while (wordLow < wordHigh) {
+                const std::size_t middle = wordLow + (wordHigh - wordLow) / 2;
+                if (content.wordIndex[middle].start <= local) {
+                    wordLow = middle + 1;
+                } else {
+                    wordHigh = middle;
+                }
+            }
+            if (wordLow > 0) {
+                documentIndex_ = document - 1;
+                wordIndex_ = wordLow - 1;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    void advance() {
+        const std::vector<reader::ContentDocument>& documents = book_->documents();
         if (forward_) {
-            cursor_ = static_cast<std::ptrdiff_t>(words_.size());
-            for (std::size_t i = 0; i < words_.size(); ++i) {
-                if (endPositionFor(words_[i]) > position) {
-                    cursor_ = static_cast<std::ptrdiff_t>(i);
-                    break;
+            if (wordIndex_ + 1 < documents[documentIndex_].wordIndex.size()) {
+                ++wordIndex_;
+                return;
+            }
+            for (std::size_t document = documentIndex_ + 1; document < documents.size();
+                 ++document) {
+                if (!documents[document].wordIndex.empty()) {
+                    documentIndex_ = document;
+                    wordIndex_ = 0;
+                    return;
                 }
             }
         } else {
-            cursor_ = -1;
-            for (std::size_t i = 0; i < words_.size(); ++i) {
-                if (positionFor(words_[i]) <= position) {
-                    cursor_ = static_cast<std::ptrdiff_t>(i);
-                } else {
-                    break;
+            if (wordIndex_ > 0) {
+                --wordIndex_;
+                return;
+            }
+            for (std::size_t document = documentIndex_; document > 0; --document) {
+                const reader::ContentDocument& previous = documents[document - 1];
+                if (!previous.wordIndex.empty()) {
+                    documentIndex_ = document - 1;
+                    wordIndex_ = previous.wordIndex.size() - 1;
+                    return;
                 }
             }
         }
+        valid_ = false;
     }
 
-    struct WordRef {
-        std::uint32_t document;
-        std::uint32_t index;
-    };
-
-    const reader::ContentDocument& documentFor(const WordRef& ref) const {
-        return book_->documents().at(ref.document);
-    }
-    std::uint64_t positionFor(const WordRef& ref) const {
-        const reader::ContentDocument& document = documentFor(ref);
-        return document.startPosition + document.wordIndex[ref.index].start;
-    }
-    std::uint64_t endPositionFor(const WordRef& ref) const {
-        const reader::ContentDocument& document = documentFor(ref);
-        return document.startPosition + document.wordIndex[ref.index].end;
-    }
-    reader::Word wordFor(const WordRef& ref) const {
-        return reader::wordAt(documentFor(ref), ref.index);
+    reader::Word wordFor(std::size_t document, std::size_t index) const {
+        return reader::wordAt(book_->documents()[document], index);
     }
 
     std::shared_ptr<const reader::Book> book_;
     bool forward_;
-    std::vector<WordRef> words_;
-    std::ptrdiff_t cursor_{-1};
+    std::size_t documentIndex_{0};
+    std::size_t wordIndex_{0};
+    bool valid_{false};
 };
 
 } // namespace
