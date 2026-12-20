@@ -5,6 +5,10 @@ namespace kindle_epub {
 namespace reader {
 // Positions are byte offsets in the serialized fragment consumed by the reader.
 void indexDocumentText(ContentDocument& document);
+std::size_t wordCount(const ContentDocument& document);
+// Decodes one indexed word into a transient Word with book-global positions.
+Word wordAt(const ContentDocument& document, std::size_t index);
+std::string wordText(const ContentDocument& document, std::size_t index);
 } // namespace reader
 } // namespace kindle_epub
 #endif

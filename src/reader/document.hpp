@@ -18,6 +18,15 @@ struct Word {
     bool leadingSpace = false;
 };
 
+// Compact word record: offsets are byte positions in the serialized fragment.
+// Word text is decoded on demand so large books do not retain millions of
+// separately allocated strings.
+struct WordIndex {
+    std::uint32_t start = 0;
+    std::uint32_t end = 0;
+    bool leadingSpace = false;
+};
+
 struct ContentDocument {
     std::string path;
     // Spine ordinal shared by the native skeleton and fragment.
@@ -28,7 +37,7 @@ struct ContentDocument {
     std::size_t fragmentInsertionOffset = 0;
     std::string fragment;
     std::string plainText;
-    std::vector<Word> words;
+    std::vector<WordIndex> wordIndex;
     std::map<std::string, std::uint64_t> anchorOffsets;
     std::uint64_t startPosition = 0;
     std::uint64_t endPosition = 0;

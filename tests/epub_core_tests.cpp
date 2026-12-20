@@ -354,10 +354,11 @@ void testEpub3Model() {
                "resource bytes mismatch");
 
     bool sawNative = false;
-    for (std::size_t i = 0; i < first.words.size(); ++i) {
-        if (first.words[i].text == "native") {
+    for (std::size_t i = 0; i < reader::wordCount(first); ++i) {
+        const reader::Word word = reader::wordAt(first, i);
+        if (word.text == "native") {
             sawNative = true;
-            check(first.words[i].position >= first.startPosition, "word position is not global");
+            check(word.position >= first.startPosition, "word position is not global");
         }
     }
     check(sawNative, "word iterator model did not extract expected text");
@@ -377,18 +378,19 @@ void testTextOffsetsAndCssBoundaries() {
     checkEqual(document.anchorOffsets.at("a&b"),
                std::uint64_t(0),
                "decoded anchor lost its serialized tag offset");
-    checkEqual(document.words.size(), std::size_t(3), "entity text changed word boundaries");
-    const reader::Word& first = document.words[0];
+    checkEqual(reader::wordCount(document), std::size_t(3), "entity text changed word boundaries");
+    const reader::Word first = reader::wordAt(document, 0);
     checkEqual(first.position,
                document.fragment.find("one&amp;two"),
                "word start is not a serialized byte offset");
     checkEqual(first.endPosition,
                document.fragment.find(" &#160;"),
                "entity expansion changed the word end offset");
-    checkEqual(document.words[1].endPosition,
+    const reader::Word second = reader::wordAt(document, 1);
+    checkEqual(second.endPosition,
                document.fragment.find(" end."),
                "UTF-8 or numeric entity changed the word end offset");
-    check(document.words[1].leadingSpace, "entity whitespace did not separate words");
+    check(second.leadingSpace, "entity whitespace did not separate words");
 
     checkEqual(reader::rewritePaginationCss(
                    "/* display:flex */ .x{DISPLAY:FLEX;display:-WEBKIT-INLINE-FLEX;"

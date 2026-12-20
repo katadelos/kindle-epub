@@ -1,5 +1,6 @@
 #include "epub/error.hpp"
 #include "providers.hpp"
+#include "reader/text.hpp"
 #include "support.hpp"
 
 #include <algorithm>
@@ -76,15 +77,17 @@ std::string extractMarkup(const reader::Book& book, std::uint64_t start, std::ui
 std::string extractWordText(const reader::Book& book, std::uint64_t start, std::uint64_t end) {
     std::string result;
     for (const auto& document : book.documents()) {
-        const std::vector<reader::Word>& words = document.words;
-        for (const auto& word : words) {
-            if (word.endPosition <= start || word.position >= end) {
+        for (std::size_t index = 0; index < document.wordIndex.size(); ++index) {
+            const reader::WordIndex& word = document.wordIndex[index];
+            const std::uint64_t position = document.startPosition + word.start;
+            const std::uint64_t endPosition = document.startPosition + word.end;
+            if (endPosition <= start || position >= end) {
                 continue;
             }
             if (!result.empty() && word.leadingSpace) {
                 result.push_back(' ');
             }
-            result += word.text;
+            result += reader::wordText(document, index);
         }
     }
     return result;

@@ -111,10 +111,9 @@ void Book::buildDocuments() {
         }
         document.startPosition = cursor + insertion;
         document.endPosition = document.startPosition + document.fragment.size();
-        for (auto& word : document.words) {
-            word.position += document.startPosition;
-            word.endPosition += document.startPosition;
-        }
+        // Word text is decoded on demand from wordIndex; plain text is only
+        // needed by the parser tests and would otherwise double book memory.
+        std::string().swap(document.plainText);
         for (auto& anchor : document.anchorOffsets) {
             anchor.second += document.startPosition;
         }

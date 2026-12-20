@@ -1,4 +1,5 @@
 #include "providers.hpp"
+#include "reader/text.hpp"
 #include "support.hpp"
 
 #include <cstddef>
@@ -41,10 +42,12 @@ public:
                      std::uint64_t position,
                      bool forward)
         : book_(book), forward_(forward) {
-        for (const auto& document : book_->documents()) {
-            const std::vector<reader::Word>& words = document.words;
-            for (const auto& word : words) {
-                words_.push_back(&word);
+        for (std::size_t document = 0; document < book_->documents().size(); ++document) {
+            const std::size_t count = book_->documents()[document].wordIndex.size();
+            for (std::size_t index = 0; index < count; ++index) {
+                WordRef ref = {static_cast<std::uint32_t>(document),
+                               static_cast<std::uint32_t>(index)};
+                words_.push_back(ref);
             }
         }
         seek(position);
@@ -59,7 +62,7 @@ public:
             output.reset();
             return WORD_END;
         }
-        output.reset(new EpubWord(*words_[static_cast<std::size_t>(cursor_)]));
+        output.reset(new EpubWord(wordFor(words_[static_cast<std::size_t>(cursor_)])));
         cursor_ += forward_ ? 1 : -1;
         return SUCCESS;
     }
@@ -70,8 +73,8 @@ public:
             return Mobi8SDK::INVALID_INDEX;
         }
         for (int i = 0; i < count && hasNext(); ++i) {
-            output.push_back(
-                ManagedPtr<IWord>(new EpubWord(*words_[static_cast<std::size_t>(cursor_)])));
+            output.push_back(ManagedPtr<IWord>(
+                new EpubWord(wordFor(words_[static_cast<std::size_t>(cursor_)]))));
             cursor_ += forward_ ? 1 : -1;
         }
         return output.empty() && count != 0 ? WORD_END : SUCCESS;
@@ -96,7 +99,7 @@ private:
         if (forward_) {
             cursor_ = static_cast<std::ptrdiff_t>(words_.size());
             for (std::size_t i = 0; i < words_.size(); ++i) {
-                if (words_[i]->endPosition > position) {
+                if (endPositionFor(words_[i]) > position) {
                     cursor_ = static_cast<std::ptrdiff_t>(i);
                     break;
                 }
@@ -104,7 +107,7 @@ private:
         } else {
             cursor_ = -1;
             for (std::size_t i = 0; i < words_.size(); ++i) {
-                if (words_[i]->position <= position) {
+                if (positionFor(words_[i]) <= position) {
                     cursor_ = static_cast<std::ptrdiff_t>(i);
                 } else {
                     break;
@@ -113,9 +116,29 @@ private:
         }
     }
 
+    struct WordRef {
+        std::uint32_t document;
+        std::uint32_t index;
+    };
+
+    const reader::ContentDocument& documentFor(const WordRef& ref) const {
+        return book_->documents().at(ref.document);
+    }
+    std::uint64_t positionFor(const WordRef& ref) const {
+        const reader::ContentDocument& document = documentFor(ref);
+        return document.startPosition + document.wordIndex[ref.index].start;
+    }
+    std::uint64_t endPositionFor(const WordRef& ref) const {
+        const reader::ContentDocument& document = documentFor(ref);
+        return document.startPosition + document.wordIndex[ref.index].end;
+    }
+    reader::Word wordFor(const WordRef& ref) const {
+        return reader::wordAt(documentFor(ref), ref.index);
+    }
+
     std::shared_ptr<const reader::Book> book_;
     bool forward_;
-    std::vector<const reader::Word*> words_;
+    std::vector<WordRef> words_;
     std::ptrdiff_t cursor_{-1};
 };
 
