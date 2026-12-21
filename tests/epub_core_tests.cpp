@@ -262,46 +262,46 @@ void testEpub3Model() {
     checkEqual(book->documents().size(), std::size_t(2), "spine document count mismatch");
     check(book->size() > 0, "book byte-position space is empty");
 
-    book->ensureDocumentLoaded(0);
-    book->ensureDocumentLoaded(1);
+    const std::shared_ptr<const reader::LoadedDocument> firstContent = book->loadDocument(0);
+    const std::shared_ptr<const reader::LoadedDocument> secondContent = book->loadDocument(1);
     const reader::ContentDocument& first = book->documents()[0];
     const reader::ContentDocument& second = book->documents()[1];
-    check(first.skeleton.find("<body aid=\"0\"") != std::string::npos,
+    check(firstContent->skeleton.find("<body aid=\"0\"") != std::string::npos,
           "skeleton placeholder is absent");
-    check(first.skeleton.find("kindle:flow:") != std::string::npos,
+    check(firstContent->skeleton.find("kindle:flow:") != std::string::npos,
           "stylesheet URL was not mapped to a native resource ID");
-    check(first.fragment.find("kindle:embed:") != std::string::npos,
+    check(firstContent->fragment.find("kindle:embed:") != std::string::npos,
           "image URL was not mapped to a native resource ID");
-    check(first.fragment.find("kindle:epub-link:") != std::string::npos,
+    check(firstContent->fragment.find("kindle:epub-link:") != std::string::npos,
           "internal link was not mapped to a native link ID");
-    const std::size_t breakStart = first.fragment.find("<br");
-    const std::size_t breakEnd = first.fragment.find("/>", breakStart);
-    const std::size_t imageStart = first.fragment.find("<img");
-    const std::size_t imageEnd = first.fragment.find("/>", imageStart);
-    const std::size_t anchorStart = first.fragment.find("<a ");
-    const std::size_t anchorEnd = first.fragment.find('>', anchorStart);
+    const std::size_t breakStart = firstContent->fragment.find("<br");
+    const std::size_t breakEnd = firstContent->fragment.find("/>", breakStart);
+    const std::size_t imageStart = firstContent->fragment.find("<img");
+    const std::size_t imageEnd = firstContent->fragment.find("/>", imageStart);
+    const std::size_t anchorStart = firstContent->fragment.find("<a ");
+    const std::size_t anchorEnd = firstContent->fragment.find('>', anchorStart);
     check(breakStart != std::string::npos && breakEnd != std::string::npos &&
-              first.fragment.substr(breakStart, breakEnd - breakStart).find("aid=") ==
+              firstContent->fragment.substr(breakStart, breakEnd - breakStart).find("aid=") ==
                   std::string::npos,
           "void br element consumed an AID");
     check(imageStart != std::string::npos && imageEnd != std::string::npos &&
-              first.fragment.substr(imageStart, imageEnd - imageStart).find("aid=") ==
+              firstContent->fragment.substr(imageStart, imageEnd - imageStart).find("aid=") ==
                   std::string::npos,
           "void img element consumed an AID");
     check(anchorStart != std::string::npos && anchorEnd != std::string::npos &&
-              first.fragment.substr(anchorStart, anchorEnd - anchorStart).find("aid=\"3\"") !=
+              firstContent->fragment.substr(anchorStart, anchorEnd - anchorStart).find("aid=\"3\"") !=
                   std::string::npos,
           "void elements shifted the next addressable AID");
     checkEqual(second.placeholderId,
                std::string("4"),
                "spine documents did not share one addressable element sequence");
-    check(first.fragment.find("danger") == std::string::npos,
+    check(firstContent->fragment.find("danger") == std::string::npos,
           "script content survived sanitization");
-    check(first.skeleton.find("onclick") == std::string::npos,
+    check(firstContent->skeleton.find("onclick") == std::string::npos,
           "event handler survived sanitization");
-    check(first.skeleton.find("display: block") != std::string::npos,
+    check(firstContent->skeleton.find("display: block") != std::string::npos,
           "embedded stylesheet retained a pagination-hostile flex display");
-    check(first.fragment.find("display: inline-block") != std::string::npos,
+    check(firstContent->fragment.find("display: inline-block") != std::string::npos,
           "inline style retained a pagination-hostile inline-flex display");
     check(first.endPosition < second.startPosition,
           "fixture did not retain its inter-fragment skeleton gap");
@@ -312,14 +312,14 @@ void testEpub3Model() {
     check(book->documentForPosition(second.startPosition).path == second.path,
           "position did not select the second spine document");
 
-    check(second.fragment.find("id=\"t&amp;arget\"") != std::string::npos,
+    check(secondContent->fragment.find("id=\"t&amp;arget\"") != std::string::npos,
           "fixture did not retain the escaped anchor attribute");
     const std::uint64_t target = book->positionForPath("OPS/Text/ch2.xhtml", "t&arget");
     check(target >= second.startPosition && target < second.endPosition,
           "anchor position is outside its document");
-    const std::size_t linkStart = first.fragment.find("kindle:epub-link:");
-    const std::size_t linkEnd = first.fragment.find('\"', linkStart);
-    const std::string linkUri = first.fragment.substr(linkStart, linkEnd - linkStart);
+    const std::size_t linkStart = firstContent->fragment.find("kindle:epub-link:");
+    const std::size_t linkEnd = firstContent->fragment.find('\"', linkStart);
+    const std::string linkUri = firstContent->fragment.substr(linkStart, linkEnd - linkStart);
     checkEqual(
         book->positionForLink(linkUri), target, "native link did not resolve to its byte position");
     bool missingLinkRejected = false;
@@ -360,8 +360,8 @@ void testEpub3Model() {
     check(imageAgain.bytes == image.bytes, "resource cache did not reuse decoded bytes");
 
     bool sawNative = false;
-    for (std::size_t i = 0; i < reader::wordCount(first); ++i) {
-        const reader::Word word = reader::wordAt(first, i);
+    for (std::size_t i = 0; i < reader::wordCount(*firstContent); ++i) {
+        const reader::Word word = reader::wordAt(first, *firstContent, i);
         if (word.text == "native") {
             sawNative = true;
             check(word.position >= first.startPosition, "word position is not global");
@@ -376,11 +376,12 @@ void testEpub3Model() {
 
 void testTextOffsetsAndCssBoundaries() {
     reader::ContentDocument document;
-    document.fragment = "<p id=\"a&amp;b\"> one&amp;two &#160; caf\xc3\xa9&#x21; end.</p>";
-    reader::indexDocumentText(document);
+    reader::LoadedDocument content;
+    content.fragment = "<p id=\"a&amp;b\"> one&amp;two &#160; caf\xc3\xa9&#x21; end.</p>";
+    reader::indexDocumentText(document, content);
     std::string words;
-    for (std::size_t i = 0; i < reader::wordCount(document); ++i) {
-        const reader::Word word = reader::wordAt(document, i);
+    for (std::size_t i = 0; i < reader::wordCount(content); ++i) {
+        const reader::Word word = reader::wordAt(document, content, i);
         if (word.leadingSpace && !words.empty()) {
             words.push_back(' ');
         }
@@ -392,17 +393,17 @@ void testTextOffsetsAndCssBoundaries() {
     checkEqual(document.anchorOffsets.at("a&b"),
                std::uint64_t(0),
                "decoded anchor lost its serialized tag offset");
-    checkEqual(reader::wordCount(document), std::size_t(3), "entity text changed word boundaries");
-    const reader::Word first = reader::wordAt(document, 0);
+    checkEqual(reader::wordCount(content), std::size_t(3), "entity text changed word boundaries");
+    const reader::Word first = reader::wordAt(document, content, 0);
     checkEqual(first.position,
-               document.fragment.find("one&amp;two"),
+               content.fragment.find("one&amp;two"),
                "word start is not a serialized byte offset");
     checkEqual(first.endPosition,
-               document.fragment.find(" &#160;"),
+               content.fragment.find(" &#160;"),
                "entity expansion changed the word end offset");
-    const reader::Word second = reader::wordAt(document, 1);
+    const reader::Word second = reader::wordAt(document, content, 1);
     checkEqual(second.endPosition,
-               document.fragment.find(" end."),
+               content.fragment.find(" end."),
                "UTF-8 or numeric entity changed the word end offset");
     check(second.leadingSpace, "entity whitespace did not separate words");
 
@@ -443,9 +444,13 @@ void testAddressableElementLimit() {
         nextAid,
         [](const std::string&, const std::string&) { return std::string(); },
         [](const std::string&) { return std::string(); });
-    checkEqual(empty.placeholderId, std::string("0"), "first placeholder did not start at zero");
-    checkEqual(empty.fragment, std::string("<span></span>"), "empty body lost its renderable fragment");
-    checkEqual(empty.skeleton.substr(empty.fragmentInsertionOffset),
+    checkEqual(empty.document.placeholderId,
+               std::string("0"),
+               "first placeholder did not start at zero");
+    checkEqual(empty.content->fragment,
+               std::string("<span></span>"),
+               "empty body lost its renderable fragment");
+    checkEqual(empty.content->skeleton.substr(empty.content->fragmentInsertionOffset),
                std::string("</body></html>"),
                "empty body insertion offset changed");
     checkEqual(nextAid, std::uint64_t(1), "empty body consumed extra addressable IDs");

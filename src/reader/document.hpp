@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <map>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -26,9 +27,7 @@ struct WordIndex {
     static constexpr std::uint32_t kLeadingSpace = 0x80000000U;
     static constexpr std::uint32_t kMaxOffset = 0x7fffffffU;
 
-    static WordIndex make(std::uint32_t start,
-                          std::uint32_t end,
-                          bool leadingSpace) {
+    static WordIndex make(std::uint32_t start, std::uint32_t end, bool leadingSpace) {
         WordIndex indexed;
         indexed.start = start | (leadingSpace ? kLeadingSpace : 0U);
         indexed.end = end;
@@ -50,31 +49,44 @@ struct WordIndex {
 };
 static_assert(sizeof(WordIndex) == 8, "WordIndex must remain compact");
 
+// Chapter payload retained only while that chapter is in Book's cache.
+struct LoadedDocument {
+    std::string skeleton;
+    std::string fragment;
+    std::size_t fragmentInsertionOffset = 0;
+    std::vector<WordIndex> wordIndex;
+
+    std::size_t memoryUsage() const {
+        return skeleton.capacity() + fragment.capacity() +
+               wordIndex.capacity() * sizeof(WordIndex);
+    }
+};
+
+// Lightweight metadata for every spine document, retained after open.
 struct ContentDocument {
     std::string path;
     // Spine ordinal shared by the native skeleton and fragment.
     std::uint32_t index = 0;
     std::string placeholderId;
-    std::string skeleton;
-    // Byte offset in the skeleton at which fragment bytes are inserted.
-    std::size_t fragmentInsertionOffset = 0;
-    std::string fragment;
-    std::vector<WordIndex> wordIndex;
     std::map<std::string, std::uint64_t> anchorOffsets;
     std::uint64_t startPosition = 0;
     std::uint64_t endPosition = 0;
     std::uint64_t aidStart = 0;
-    bool loaded = true;
+};
+
+struct ParsedContentDocument {
+    ContentDocument document;
+    std::shared_ptr<LoadedDocument> content;
 };
 
 // nextAid is shared by every spine document so generated XPath targets stay unique.
-ContentDocument parseContentDocument(const std::string& archivePath,
-                                     const std::string& bytes,
-                                     std::uint32_t index,
-                                     std::uint64_t& nextAid,
-                                     const InternalLinkMapper& internalLinkMapper,
-                                     const ResourceLinkMapper& resourceLinkMapper,
-                                     bool buildWordIndex = true);
+ParsedContentDocument parseContentDocument(const std::string& archivePath,
+                                            const std::string& bytes,
+                                            std::uint32_t index,
+                                            std::uint64_t& nextAid,
+                                            const InternalLinkMapper& internalLinkMapper,
+                                            const ResourceLinkMapper& resourceLinkMapper,
+                                            bool buildWordIndex = true);
 
 } // namespace reader
 

@@ -105,28 +105,29 @@ private:
             }
         }
         for (std::size_t document = low; document < documents.size(); ++document) {
-            book_->ensureDocumentLoaded(document);
-            const reader::ContentDocument& content = documents[document];
-            if (content.wordIndex.empty()) {
+            const std::shared_ptr<const reader::LoadedDocument> content =
+                book_->loadDocument(document);
+            const reader::ContentDocument& metadata = documents[document];
+            if (content->wordIndex.empty()) {
                 continue;
             }
-            if (content.startPosition > position) {
+            if (metadata.startPosition > position) {
                 documentIndex_ = document;
                 wordIndex_ = 0;
                 return true;
             }
-            const std::uint64_t local = position - content.startPosition;
+            const std::uint64_t local = position - metadata.startPosition;
             std::size_t wordLow = 0;
-            std::size_t wordHigh = content.wordIndex.size();
+            std::size_t wordHigh = content->wordIndex.size();
             while (wordLow < wordHigh) {
                 const std::size_t middle = wordLow + (wordHigh - wordLow) / 2;
-                if (content.wordIndex[middle].endOffset() <= local) {
+                if (content->wordIndex[middle].endOffset() <= local) {
                     wordLow = middle + 1;
                 } else {
                     wordHigh = middle;
                 }
             }
-            if (wordLow < content.wordIndex.size()) {
+            if (wordLow < content->wordIndex.size()) {
                 documentIndex_ = document;
                 wordIndex_ = wordLow;
                 return true;
@@ -149,22 +150,23 @@ private:
             }
         }
         for (std::size_t document = low; document > 0; --document) {
-            book_->ensureDocumentLoaded(document - 1);
-            const reader::ContentDocument& content = documents[document - 1];
-            if (content.wordIndex.empty()) {
+            const std::shared_ptr<const reader::LoadedDocument> content =
+                book_->loadDocument(document - 1);
+            const reader::ContentDocument& metadata = documents[document - 1];
+            if (content->wordIndex.empty()) {
                 continue;
             }
-            if (content.endPosition <= position) {
+            if (metadata.endPosition <= position) {
                 documentIndex_ = document - 1;
-                wordIndex_ = content.wordIndex.size() - 1;
+                wordIndex_ = content->wordIndex.size() - 1;
                 return true;
             }
-            const std::uint64_t local = position - content.startPosition;
+            const std::uint64_t local = position - metadata.startPosition;
             std::size_t wordLow = 0;
-            std::size_t wordHigh = content.wordIndex.size();
+            std::size_t wordHigh = content->wordIndex.size();
             while (wordLow < wordHigh) {
                 const std::size_t middle = wordLow + (wordHigh - wordLow) / 2;
-                if (content.wordIndex[middle].startOffset() <= local) {
+                if (content->wordIndex[middle].startOffset() <= local) {
                     wordLow = middle + 1;
                 } else {
                     wordHigh = middle;
@@ -182,15 +184,17 @@ private:
     void advance() {
         const std::vector<reader::ContentDocument>& documents = book_->documents();
         if (forward_) {
-            book_->ensureDocumentLoaded(documentIndex_);
-            if (wordIndex_ + 1 < documents[documentIndex_].wordIndex.size()) {
+            const std::shared_ptr<const reader::LoadedDocument> current =
+                book_->loadDocument(documentIndex_);
+            if (wordIndex_ + 1 < current->wordIndex.size()) {
                 ++wordIndex_;
                 return;
             }
             for (std::size_t document = documentIndex_ + 1; document < documents.size();
                  ++document) {
-                book_->ensureDocumentLoaded(document);
-                if (!documents[document].wordIndex.empty()) {
+                const std::shared_ptr<const reader::LoadedDocument> content =
+                    book_->loadDocument(document);
+                if (!content->wordIndex.empty()) {
                     documentIndex_ = document;
                     wordIndex_ = 0;
                     return;
@@ -202,11 +206,11 @@ private:
                 return;
             }
             for (std::size_t document = documentIndex_; document > 0; --document) {
-                book_->ensureDocumentLoaded(document - 1);
-                const reader::ContentDocument& previous = documents[document - 1];
-                if (!previous.wordIndex.empty()) {
+                const std::shared_ptr<const reader::LoadedDocument> previous =
+                    book_->loadDocument(document - 1);
+                if (!previous->wordIndex.empty()) {
                     documentIndex_ = document - 1;
-                    wordIndex_ = previous.wordIndex.size() - 1;
+                    wordIndex_ = previous->wordIndex.size() - 1;
                     return;
                 }
             }
@@ -215,8 +219,9 @@ private:
     }
 
     reader::Word wordFor(std::size_t document, std::size_t index) const {
-        book_->ensureDocumentLoaded(document);
-        return reader::wordAt(book_->documents()[document], index);
+        const std::shared_ptr<const reader::LoadedDocument> content =
+            book_->loadDocument(document);
+        return reader::wordAt(book_->documents()[document], *content, index);
     }
 
     std::shared_ptr<const reader::Book> book_;

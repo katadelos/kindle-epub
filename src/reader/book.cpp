@@ -18,6 +18,7 @@ namespace {
 const std::uint64_t kBytesPerUserLocation = 150;
 const std::size_t kMaxCachedResourceBytes = 1024 * 1024;
 const std::size_t kMaxResourceCacheBytes = 2 * 1024 * 1024;
+const std::size_t kMaxLoadedDocumentBytes = 8 * 1024 * 1024;
 
 class ResourceCacheLock {
 public:
@@ -69,12 +70,9 @@ std::shared_ptr<Book> Book::open(const std::string& filename, const epub::Archiv
 void Book::releaseContent() {
     {
         ResourceCacheLock lock(documentMutex_);
-        for (auto& document : documents_) {
-            std::string().swap(document.skeleton);
-            std::string().swap(document.fragment);
-            std::vector<WordIndex>().swap(document.wordIndex);
-            document.anchorOffsets.clear();
-        }
+        std::vector<LoadedCacheEntry>().swap(loadedDocuments_);
+        loadedBytes_ = 0;
+        loadedTick_ = 0;
         std::vector<ContentDocument>().swap(documents_);
         documentIndexByPath_.clear();
         linksByUri_.clear();
@@ -137,11 +135,12 @@ std::string Book::linkUri(const std::string& path, const std::string& fragment) 
 
 void Book::buildDocuments() {
     documents_.reserve(package_.spine().size());
+    loadedDocuments_.reserve(package_.spine().size());
     std::uint64_t cursor = 0;
     std::uint64_t nextAid = 0;
     for (const auto& spine : package_.spine()) {
         const std::uint64_t aidStart = nextAid;
-        ContentDocument document = parseContentDocument(
+        ParsedContentDocument parsed = parseContentDocument(
             spine.path,
             archive_->readText(spine.path),
             static_cast<std::uint32_t>(documents_.size()),
@@ -151,35 +150,34 @@ void Book::buildDocuments() {
             },
             [this](const std::string& path) { return resourceUri(path); },
             false);
+        ContentDocument document = std::move(parsed.document);
+        const std::shared_ptr<LoadedDocument>& content = parsed.content;
         document.aidStart = aidStart;
-        const std::size_t insertion = document.fragmentInsertionOffset;
-        if (insertion > document.skeleton.size()) {
+        const std::size_t insertion = content->fragmentInsertionOffset;
+        if (insertion > content->skeleton.size()) {
             throw epub::Error(epub::ErrorCode::InvalidDocument,
                               "EPUB fragment insertion point is outside its skeleton");
         }
         const std::uint64_t remaining = std::numeric_limits<std::uint64_t>::max() - cursor;
-        if (document.skeleton.size() > remaining ||
-            document.fragment.size() > remaining - document.skeleton.size()) {
+        if (content->skeleton.size() > remaining ||
+            content->fragment.size() > remaining - content->skeleton.size()) {
             throw epub::Error(epub::ErrorCode::LimitExceeded,
                               "EPUB content position space overflowed");
         }
-        const std::size_t skeletonSize = document.skeleton.size();
-        const std::size_t fragmentSize = document.fragment.size();
+        const std::size_t skeletonSize = content->skeleton.size();
+        const std::size_t fragmentSize = content->fragment.size();
         document.startPosition = cursor + insertion;
         document.endPosition = document.startPosition + fragmentSize;
         for (auto& anchor : document.anchorOffsets) {
             anchor.second += document.startPosition;
         }
-        // Keep only the lightweight position/anchor metadata. Chapter content
-        // and its word index are rebuilt lazily when that document is used.
-        std::string().swap(document.skeleton);
-        std::string().swap(document.fragment);
-        std::vector<WordIndex>().swap(document.wordIndex);
-        document.loaded = false;
+        // Keep only the lightweight position/anchor metadata. Chapter payloads
+        // are rebuilt on demand and held in the bounded loaded-document cache.
         documentIndexByPath_.insert(std::make_pair(document.path, documents_.size()));
         cursor += skeletonSize;
         cursor += fragmentSize;
         documents_.push_back(std::move(document));
+        loadedDocuments_.push_back(LoadedCacheEntry());
     }
     if (documents_.empty()) {
         throw epub::Error(epub::ErrorCode::MissingSpine,
@@ -188,14 +186,20 @@ void Book::buildDocuments() {
     size_ = cursor;
 }
 
-void Book::ensureDocumentLoaded(std::size_t index) const {
+std::shared_ptr<const LoadedDocument> Book::loadDocument(std::size_t index) const {
     ResourceCacheLock lock(documentMutex_);
-    if (index >= documents_.size() || documents_[index].loaded) {
-        return;
+    if (index >= documents_.size()) {
+        throw epub::Error(epub::ErrorCode::InvalidDocument,
+                          "EPUB spine document index is out of range");
     }
-    ContentDocument& document = documents_[index];
+    LoadedCacheEntry& entry = loadedDocuments_[index];
+    if (entry.payload) {
+        entry.lastUse = ++loadedTick_;
+        return entry.payload;
+    }
+    const ContentDocument& document = documents_[index];
     std::uint64_t nextAid = document.aidStart;
-    ContentDocument parsed = parseContentDocument(
+    ParsedContentDocument parsed = parseContentDocument(
         document.path,
         archive_->readText(document.path),
         document.index,
@@ -205,12 +209,34 @@ void Book::ensureDocumentLoaded(std::size_t index) const {
         },
         [this](const std::string& path) { return resourceUri(path); },
         true);
-    parsed.aidStart = document.aidStart;
-    parsed.startPosition = document.startPosition;
-    parsed.endPosition = document.endPosition;
-    parsed.anchorOffsets = document.anchorOffsets;
-    parsed.loaded = true;
-    document = std::move(parsed);
+    std::shared_ptr<const LoadedDocument> payload = std::move(parsed.content);
+    entry.payload = payload;
+    entry.lastUse = ++loadedTick_;
+    entry.bytes = payload->memoryUsage();
+    loadedBytes_ += entry.bytes;
+    evictLoadedDocuments(index);
+    return payload;
+}
+
+void Book::evictLoadedDocuments(std::size_t keepIndex) const {
+    while (loadedBytes_ > kMaxLoadedDocumentBytes) {
+        std::size_t victim = loadedDocuments_.size();
+        std::uint64_t oldest = std::numeric_limits<std::uint64_t>::max();
+        for (std::size_t i = 0; i < loadedDocuments_.size(); ++i) {
+            if (i == keepIndex || !loadedDocuments_[i].payload) {
+                continue;
+            }
+            if (loadedDocuments_[i].lastUse < oldest) {
+                oldest = loadedDocuments_[i].lastUse;
+                victim = i;
+            }
+        }
+        if (victim == loadedDocuments_.size()) {
+            break;
+        }
+        loadedBytes_ -= loadedDocuments_[victim].bytes;
+        loadedDocuments_[victim] = LoadedCacheEntry();
+    }
 }
 
 const ContentDocument& Book::documentForPosition(std::uint64_t position) const {

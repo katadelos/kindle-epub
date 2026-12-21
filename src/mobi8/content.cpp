@@ -82,7 +82,8 @@ std::string extractMarkup(const reader::Book& book, std::uint64_t start, std::ui
     for (std::size_t index = firstDocumentEndingAfter(documents, start);
          index < documents.size() && documents[index].startPosition < end;
          ++index) {
-        book.ensureDocumentLoaded(index);
+        const std::shared_ptr<const reader::LoadedDocument> content =
+            book.loadDocument(index);
         const reader::ContentDocument& document = documents[index];
         const std::uint64_t overlapStart = std::max(start, document.startPosition);
         const std::uint64_t overlapEnd = std::min(end, document.endPosition);
@@ -92,7 +93,7 @@ std::string extractMarkup(const reader::Book& book, std::uint64_t start, std::ui
         const std::size_t localStart =
             static_cast<std::size_t>(overlapStart - document.startPosition);
         const std::size_t length = static_cast<std::size_t>(overlapEnd - overlapStart);
-        result.append(document.fragment, localStart, length);
+        result.append(content->fragment, localStart, length);
     }
     return result;
 }
@@ -106,19 +107,20 @@ std::string extractWordText(const reader::Book& book, std::uint64_t start, std::
     for (std::size_t documentIndex = firstDocumentEndingAfter(documents, start);
          documentIndex < documents.size() && documents[documentIndex].startPosition < end;
          ++documentIndex) {
-        book.ensureDocumentLoaded(documentIndex);
+        const std::shared_ptr<const reader::LoadedDocument> content =
+            book.loadDocument(documentIndex);
         const reader::ContentDocument& document = documents[documentIndex];
-        if (document.wordIndex.empty()) {
+        if (content->wordIndex.empty()) {
             continue;
         }
         std::size_t wordIndex = 0;
         if (start > document.startPosition) {
             const std::uint64_t localStart = start - document.startPosition;
             std::size_t low = 0;
-            std::size_t high = document.wordIndex.size();
+            std::size_t high = content->wordIndex.size();
             while (low < high) {
                 const std::size_t middle = low + (high - low) / 2;
-                if (document.wordIndex[middle].endOffset() <= localStart) {
+                if (content->wordIndex[middle].endOffset() <= localStart) {
                     low = middle + 1;
                 } else {
                     high = middle;
@@ -126,15 +128,15 @@ std::string extractWordText(const reader::Book& book, std::uint64_t start, std::
             }
             wordIndex = low;
         }
-        for (; wordIndex < document.wordIndex.size(); ++wordIndex) {
-            const reader::WordIndex& word = document.wordIndex[wordIndex];
+        for (; wordIndex < content->wordIndex.size(); ++wordIndex) {
+            const reader::WordIndex& word = content->wordIndex[wordIndex];
             if (document.startPosition + word.startOffset() >= end) {
                 break;
             }
             if (!result.empty() && word.leadingSpace()) {
                 result.push_back(' ');
             }
-            result += reader::wordText(document, wordIndex);
+            result += reader::wordText(*content, wordIndex);
         }
     }
     return result;
@@ -158,7 +160,7 @@ public:
         try {
             const reader::ContentDocument& document = book_->documentForPosition(position);
             const std::size_t index = document.index;
-            book_->ensureDocumentLoaded(index);
+            book_->loadDocument(index);
             EPUB_TRACE(LOG_INFO,
                        "getFragment position=%lu -> index=%lu id=%lu range=%lu-%lu",
                        position,
@@ -179,7 +181,6 @@ public:
         }
     }
     Result getSkeleton(ManagedPtr<ISkeleton>& output, unsigned long skeletonId) override {
-        book_->ensureDocumentLoaded(skeletonId);
         if (skeletonId >= book_->documents().size()) {
             EPUB_TRACE(LOG_ERR,
                        "getSkeleton id=%lu unavailable count=%lu status=%u",
@@ -189,10 +190,12 @@ public:
             output.reset();
             return Mobi8SDK::LOOKUP_STRING_NOT_FOUND;
         }
+        const std::shared_ptr<const reader::LoadedDocument> content =
+            book_->loadDocument(skeletonId);
         EPUB_TRACE(LOG_INFO,
                    "getSkeleton id=%lu -> %lu bytes",
                    skeletonId,
-                   nativePosition(book_->documents()[skeletonId].skeleton.size()));
+                   nativePosition(content->skeleton.size()));
         output = makeSkeleton(book_, skeletonId);
         return SUCCESS;
     }

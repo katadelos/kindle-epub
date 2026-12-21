@@ -347,7 +347,7 @@ void sanitizeAndRewrite(xmlNodePtr node,
 
 // The existing API names the path and source separately without changing their string types.
 // NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
-ContentDocument parseContentDocument(const std::string& archivePath,
+ParsedContentDocument parseContentDocument(const std::string& archivePath,
                                      const std::string& bytes,
                                      std::uint32_t index,
                                      std::uint64_t& nextAid,
@@ -401,7 +401,8 @@ ContentDocument parseContentDocument(const std::string& archivePath,
 
     sanitizeAndRewrite(root, archivePath, internalLinkMapper, resourceLinkMapper);
 
-    ContentDocument result;
+    ParsedContentDocument parsed;
+    ContentDocument& result = parsed.document;
     result.path = canonicalPath;
     result.index = index;
     result.placeholderId = allocateAid(nextAid);
@@ -410,9 +411,11 @@ ContentDocument parseContentDocument(const std::string& archivePath,
                reinterpret_cast<const xmlChar*>(result.placeholderId.c_str()));
     assignAidAttributes(body->children, nextAid);
 
-    result.fragment = expandEmptyElements(serializeChildren(document.get(), body));
-    if (epub::trimAscii(result.fragment).empty()) {
-        result.fragment = "<span></span>";
+    parsed.content = std::make_shared<LoadedDocument>();
+    LoadedDocument& content = *parsed.content;
+    content.fragment = expandEmptyElements(serializeChildren(document.get(), body));
+    if (epub::trimAscii(content.fragment).empty()) {
+        content.fragment = "<span></span>";
     }
 
     std::ostringstream skeleton;
@@ -430,16 +433,16 @@ ContentDocument parseContentDocument(const std::string& archivePath,
         }
     }
     skeleton << '>';
-    result.skeleton = skeleton.str();
-    result.fragmentInsertionOffset = result.skeleton.size();
-    result.skeleton += "</body></html>";
+    content.skeleton = skeleton.str();
+    content.fragmentInsertionOffset = content.skeleton.size();
+    content.skeleton += "</body></html>";
 
     if (buildWordIndex) {
-        indexDocumentText(result);
+        indexDocumentText(result, content);
     } else {
-        indexDocumentAnchors(result);
+        indexDocumentAnchors(result, content.fragment);
     }
-    return result;
+    return parsed;
 }
 
 } // namespace reader

@@ -55,7 +55,7 @@ public:
     }
     void releaseContent();
 
-    void ensureDocumentLoaded(std::size_t index) const;
+    std::shared_ptr<const LoadedDocument> loadDocument(std::size_t index) const;
     const ContentDocument& documentForPosition(std::uint64_t position) const;
     const ContentDocument& documentByPath(const std::string& path) const;
     ResourceData readResource(const std::string& idOrUri) const;
@@ -79,8 +79,15 @@ private:
         std::uint64_t lastUse = 0;
     };
 
+    struct LoadedCacheEntry {
+        std::shared_ptr<const LoadedDocument> payload;
+        std::uint64_t lastUse = 0;
+        std::size_t bytes = 0;
+    };
+
     void cacheResource(const std::string& id,
                        const std::shared_ptr<const std::vector<unsigned char>>& bytes) const;
+    void evictLoadedDocuments(std::size_t keepIndex) const;
 
     void buildResourceIndex();
     void buildDocuments();
@@ -90,12 +97,15 @@ private:
     std::shared_ptr<epub::Archive> archive_;
     epub::Package package_;
     mutable std::vector<ContentDocument> documents_;
+    mutable std::vector<LoadedCacheEntry> loadedDocuments_;
     std::map<std::string, std::size_t> documentIndexByPath_;
     std::map<std::string, ResourceRecord> resourcesById_;
     std::map<std::string, std::string> resourceIdByPath_;
     mutable std::map<std::string, LinkTarget> linksByUri_;
     mutable std::map<std::pair<std::string, std::string>, std::string> linkUriByTarget_;
     std::uint64_t size_{0};
+    mutable std::size_t loadedBytes_{0};
+    mutable std::uint64_t loadedTick_{0};
     mutable pthread_mutex_t resourceCacheMutex_;
     mutable pthread_mutex_t documentMutex_;
     mutable std::map<std::string, ResourceCacheEntry> resourceCache_;
