@@ -378,8 +378,16 @@ void testTextOffsetsAndCssBoundaries() {
     reader::ContentDocument document;
     document.fragment = "<p id=\"a&amp;b\"> one&amp;two &#160; caf\xc3\xa9&#x21; end.</p>";
     reader::indexDocumentText(document);
-    checkEqual(document.plainText,
-               std::string("one&two caf\xc3\xa9! end."),
+    std::string words;
+    for (std::size_t i = 0; i < reader::wordCount(document); ++i) {
+        const reader::Word word = reader::wordAt(document, i);
+        if (word.leadingSpace && !words.empty()) {
+            words.push_back(' ');
+        }
+        words += word.text;
+    }
+    checkEqual(words,
+               std::string("one&two caf\xc3\xa9! end"),
                "text indexing changed decoded words or spacing");
     checkEqual(document.anchorOffsets.at("a&b"),
                std::uint64_t(0),

@@ -36,7 +36,6 @@ struct ContentDocument {
     // Byte offset in the skeleton at which fragment bytes are inserted.
     std::size_t fragmentInsertionOffset = 0;
     std::string fragment;
-    std::string plainText;
     std::vector<WordIndex> wordIndex;
     std::map<std::string, std::uint64_t> anchorOffsets;
     std::uint64_t startPosition = 0;

@@ -72,7 +72,6 @@ void Book::releaseContent() {
         for (auto& document : documents_) {
             std::string().swap(document.skeleton);
             std::string().swap(document.fragment);
-            std::string().swap(document.plainText);
             std::vector<WordIndex>().swap(document.wordIndex);
             document.anchorOffsets.clear();
         }
@@ -175,7 +174,6 @@ void Book::buildDocuments() {
         // and its word index are rebuilt lazily when that document is used.
         std::string().swap(document.skeleton);
         std::string().swap(document.fragment);
-        std::string().swap(document.plainText);
         std::vector<WordIndex>().swap(document.wordIndex);
         document.loaded = false;
         documentIndexByPath_.insert(std::make_pair(document.path, documents_.size()));

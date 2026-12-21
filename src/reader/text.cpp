@@ -191,6 +191,7 @@ Word readWord(const std::string& html, std::size_t& cursor) {
 void extractText(ContentDocument& result) {
     const std::string& html = result.fragment;
     bool pendingSpace = false;
+    bool hasContent = false;
     std::size_t cursor = 0;
     while (cursor < html.size()) {
         if (html[cursor] == '<') {
@@ -198,12 +199,12 @@ void extractText(ContentDocument& result) {
             if (end == std::string::npos) {
                 break;
             }
-            pendingSpace = !result.plainText.empty();
+            pendingSpace = hasContent;
             cursor = end + 1;
             continue;
         }
         if (std::isspace(static_cast<unsigned char>(html[cursor])) != 0) {
-            pendingSpace = !result.plainText.empty();
+            pendingSpace = hasContent;
             ++cursor;
             continue;
         }
@@ -213,7 +214,7 @@ void extractText(ContentDocument& result) {
             bool whitespace = false;
             const std::size_t entityEnd = decodeTextEntity(html, cursor, decoded, whitespace);
             if (entityEnd != std::string::npos && whitespace) {
-                pendingSpace = !result.plainText.empty();
+                pendingSpace = hasContent;
                 cursor = entityEnd;
                 continue;
             }
@@ -222,11 +223,8 @@ void extractText(ContentDocument& result) {
         Word word = readWord(html, cursor);
         if (!word.text.empty()) {
             word.leadingSpace = pendingSpace;
-            if (pendingSpace && !result.plainText.empty()) {
-                result.plainText.push_back(' ');
-            }
             pendingSpace = false;
-            result.plainText += word.text;
+            hasContent = true;
             WordIndex indexed;
             indexed.start = static_cast<std::uint32_t>(word.position);
             indexed.end = static_cast<std::uint32_t>(word.endPosition);
@@ -235,11 +233,10 @@ void extractText(ContentDocument& result) {
             continue;
         }
 
-        if (pendingSpace && !result.plainText.empty()) {
-            result.plainText.push_back(' ');
+        if (pendingSpace) {
             pendingSpace = false;
         }
-        result.plainText.push_back(html[cursor]);
+        hasContent = true;
         ++cursor;
     }
 }
@@ -251,7 +248,6 @@ void indexDocumentAnchors(ContentDocument& document) {
                           "EPUB content document exceeds the word-index limit");
     }
     document.anchorOffsets.clear();
-    document.plainText.clear();
     document.wordIndex.clear();
     extractAnchors(document.fragment, document.anchorOffsets);
 }
