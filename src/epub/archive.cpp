@@ -222,6 +222,46 @@ void validateDirectoryCount(std::FILE* file, const ArchiveLimits& limits) {
     throw Error(category, operation + ": " + zip_error_strerror(&error));
 }
 
+template <typename Buffer>
+Buffer readEntryBuffer(const ArchiveEntry& wanted, zip_t* archive, zip_uint64_t index) {
+    ZipFile file(zip_fopen_index(archive, index, 0), &zip_fclose);
+    if (!file) {
+        failZip("cannot read EPUB ZIP entry: " + wanted.path,
+                zip_error_code_zip(zip_get_error(archive)));
+    }
+    Buffer result;
+    result.resize(static_cast<std::size_t>(wanted.size));
+    std::size_t cursor = 0;
+    while (cursor < result.size()) {
+        const zip_int64_t count =
+            zip_fread(file.get(), &result[cursor], result.size() - cursor);
+        if (count < 0) {
+            failZip("cannot decode EPUB ZIP entry: " + wanted.path,
+                    zip_error_code_zip(zip_file_get_error(file.get())));
+        }
+        if (count == 0) {
+            throw Error(ErrorCode::InvalidArchive,
+                        "EPUB ZIP entry is shorter than its declared size");
+        }
+        cursor += static_cast<std::size_t>(count);
+    }
+    // Read through EOF even for empty entries: libzip validates length and CRC there.
+    unsigned char extra = 0;
+    const zip_int64_t remaining = zip_fread(file.get(), &extra, 1);
+    if (remaining < 0) {
+        failZip("cannot validate EPUB ZIP entry: " + wanted.path,
+                zip_error_code_zip(zip_file_get_error(file.get())));
+    }
+    if (remaining != 0) {
+        throw Error(ErrorCode::InvalidArchive, "EPUB ZIP entry exceeds its declared size");
+    }
+    const int closeError = zip_fclose(file.release());
+    if (closeError != 0) {
+        failZip("cannot close EPUB ZIP entry: " + wanted.path, closeError);
+    }
+    return result;
+}
+
 ArchiveEntry
 readEntry(zip_t* archive, zip_uint64_t index, const ArchiveLimits& limits, std::uint64_t& total) {
     zip_stat_t status;
@@ -359,47 +399,14 @@ const ArchiveEntry& Archive::entry(const std::string& path) const {
 std::vector<unsigned char> Archive::read(const std::string& path) const {
     const ArchiveEntry& wanted = entry(path);
     const std::lock_guard<std::mutex> lock(zip_->mutex);
-    zip_t* archive = zip_->handle.get();
-    ZipFile file(zip_fopen_index(archive, zip_->indexes.at(wanted.path), 0), &zip_fclose);
-    if (!file) {
-        failZip("cannot read EPUB ZIP entry: " + wanted.path,
-                zip_error_code_zip(zip_get_error(archive)));
-    }
-    std::vector<unsigned char> result(static_cast<std::size_t>(wanted.size));
-    std::size_t cursor = 0;
-    while (cursor < result.size()) {
-        const zip_int64_t count =
-            zip_fread(file.get(), result.data() + cursor, result.size() - cursor);
-        if (count < 0) {
-            failZip("cannot decode EPUB ZIP entry: " + wanted.path,
-                    zip_error_code_zip(zip_file_get_error(file.get())));
-        }
-        if (count == 0) {
-            throw Error(ErrorCode::InvalidArchive,
-                        "EPUB ZIP entry is shorter than its declared size");
-        }
-        cursor += static_cast<std::size_t>(count);
-    }
-    // Read through EOF even for empty entries: libzip validates length and CRC there.
-    unsigned char extra = 0;
-    const zip_int64_t remaining = zip_fread(file.get(), &extra, 1);
-    if (remaining < 0) {
-        failZip("cannot validate EPUB ZIP entry: " + wanted.path,
-                zip_error_code_zip(zip_file_get_error(file.get())));
-    }
-    if (remaining != 0) {
-        throw Error(ErrorCode::InvalidArchive, "EPUB ZIP entry exceeds its declared size");
-    }
-    const int closeError = zip_fclose(file.release());
-    if (closeError != 0) {
-        failZip("cannot close EPUB ZIP entry: " + wanted.path, closeError);
-    }
-    return result;
+    return readEntryBuffer<std::vector<unsigned char>>(
+        wanted, zip_->handle.get(), zip_->indexes.at(wanted.path));
 }
 
 std::string Archive::readText(const std::string& path) const {
-    const auto content = read(path);
-    return std::string(content.begin(), content.end());
+    const ArchiveEntry& wanted = entry(path);
+    const std::lock_guard<std::mutex> lock(zip_->mutex);
+    return readEntryBuffer<std::string>(wanted, zip_->handle.get(), zip_->indexes.at(wanted.path));
 }
 
 } // namespace epub
