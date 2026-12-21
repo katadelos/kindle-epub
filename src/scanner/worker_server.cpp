@@ -5,6 +5,7 @@
 #include <fcntl.h>
 #include <poll.h>
 #include <spawn.h>
+#include <sys/prctl.h>
 #include <signal.h>
 #include <sys/file.h>
 #include <sys/socket.h>
@@ -36,6 +37,7 @@ constexpr int kReadyAttempts = 100;
 constexpr useconds_t kReadyIntervalUs = 100000;
 constexpr int kDaemonTimeoutMs = 10000;
 volatile sig_atomic_t stopped = 0;
+volatile sig_atomic_t helperStopped = 0;
 int signalPipe[2] = {-1, -1};
 std::mutex callbackMutex;
 
@@ -298,6 +300,64 @@ void handleControlClient(int client, BackgroundState& state) {
     close(client);
 }
 
+void helperStop(int /*signal*/) {
+    helperStopped = 1;
+}
+
+int runBackgroundControl() {
+    struct sigaction action = {};
+    action.sa_handler = helperStop;
+    sigemptyset(&action.sa_mask);
+    sigaction(SIGTERM, &action, nullptr);
+    sigaction(SIGINT, &action, nullptr);
+    struct sigaction ignore = {};
+    ignore.sa_handler = SIG_IGN;
+    sigemptyset(&ignore.sa_mask);
+    sigaction(SIGPIPE, &ignore, nullptr);
+    const int controlSocket = openControlSocket();
+    syslog(LOG_INFO, "background helper socket fd=%d", controlSocket);
+    BackgroundState background;
+    struct pollfd waiters[2] = {{controlSocket, POLLIN, 0}, {-1, POLLIN, 0}};
+    while (helperStopped == 0) {
+        waiters[0].fd = controlSocket;
+        waiters[1].fd = background.monitorFd;
+        waiters[0].revents = 0;
+        waiters[1].revents = 0;
+        const int polled = poll(waiters, 2, 1000);
+        if (polled < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            break;
+        }
+        if (controlSocket >= 0 && (waiters[0].revents & POLLIN) != 0) {
+            for (;;) {
+                const int client = accept(controlSocket, nullptr, nullptr);
+                if (client < 0) {
+                    if (errno == EINTR) {
+                        continue;
+                    }
+                    break;
+                }
+                handleControlClient(client, background);
+            }
+        }
+        if (background.monitorFd >= 0 &&
+            (waiters[1].revents & (POLLIN | POLLHUP | POLLERR)) != 0) {
+            drainMonitorEvents(background);
+        }
+    }
+    syslog(LOG_INFO, "background helper exiting");
+    if (background.suspended) {
+        startBackgroundServices(background);
+    }
+    if (controlSocket >= 0) {
+        close(controlSocket);
+        unlink(kControlSocketPath);
+    }
+    return 0;
+}
+
 int change(void* /*handle*/, const char* property, void* value, void* /*context*/) {
     try {
         const std::lock_guard<std::mutex> lock(callbackMutex);
@@ -346,6 +406,22 @@ int run(int readyFd) {
     using Register = int (*)(void*, const char*, Callback, Callback, void*);
     int result = 1;
     openlog("kindle-epub-scanner", LOG_PID, LOG_USER);
+    const pid_t helper = fork();
+    if (helper == 0) {
+        prctl(PR_SET_PDEATHSIG, SIGTERM);
+        if (getppid() == 1) {
+            _exit(0);
+        }
+        if (readyFd >= 0) {
+            ::close(readyFd);
+        }
+        _exit(runBackgroundControl());
+    }
+    if (helper < 0) {
+        syslog(LOG_WARNING, "background helper fork failed: %s", std::strerror(errno));
+    } else {
+        syslog(LOG_INFO, "background helper spawned pid=%ld", static_cast<long>(helper));
+    }
     try {
         if (pipe2(signalPipe, O_CLOEXEC | O_NONBLOCK) != 0) {
             throw std::runtime_error("Cannot create EPUB scanner signal pipe");
@@ -384,51 +460,11 @@ int run(int readyFd) {
             readyFd = -1;
         }
         syslog(LOG_INFO, "ready: %s", service);
-        const int controlSocket = openControlSocket();
-        BackgroundState background;
-        struct pollfd waiters[3] = {
-            {signalPipe[0], POLLIN, 0}, {controlSocket, POLLIN, 0}, {-1, POLLIN, 0}};
+        struct pollfd signalWaiter = {signalPipe[0], POLLIN, 0};
         while (stopped == 0) {
-            waiters[0].revents = 0;
-            waiters[1].revents = 0;
-            waiters[2].revents = 0;
-            waiters[2].fd = background.monitorFd;
-            const int polled = poll(waiters, 3, 1000);
-            if (polled < 0) {
-                if (errno == EINTR) {
-                    continue;
-                }
+            if (poll(&signalWaiter, 1, -1) < 0 && errno != EINTR) {
                 throw std::runtime_error("EPUB scanner signal wait failed");
             }
-            if ((waiters[0].revents & POLLIN) != 0) {
-                char byte = 0;
-                while (read(signalPipe[0], &byte, 1) > 0) {
-                }
-                break;
-            }
-            if (controlSocket >= 0 && (waiters[1].revents & POLLIN) != 0) {
-                for (;;) {
-                    const int client = accept(controlSocket, nullptr, nullptr);
-                    if (client < 0) {
-                        if (errno == EINTR) {
-                            continue;
-                        }
-                        break;
-                    }
-                    handleControlClient(client, background);
-                }
-            }
-            if (background.monitorFd >= 0 &&
-                (waiters[2].revents & (POLLIN | POLLHUP | POLLERR)) != 0) {
-                drainMonitorEvents(background);
-            }
-        }
-        if (background.suspended) {
-            startBackgroundServices(background);
-        }
-        if (controlSocket >= 0) {
-            close(controlSocket);
-            unlink(kControlSocketPath);
         }
         result = 0;
     } catch (const std::exception& error) {
