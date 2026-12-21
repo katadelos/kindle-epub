@@ -89,7 +89,7 @@ std::string allocateAid(std::uint64_t& nextAid) {
     return result;
 }
 
-bool isHtmlVoidElement(xmlNodePtr node) {
+bool isHtmlVoidName(const std::string& name) {
     static const char* const names[] = {"area",
                                         "base",
                                         "br",
@@ -104,10 +104,96 @@ bool isHtmlVoidElement(xmlNodePtr node) {
                                         "source",
                                         "track",
                                         "wbr"};
-    const std::string name = epub::xml::nodeName(node);
     return std::any_of(std::begin(names), std::end(names), [&name](const char* candidate) {
         return name == candidate;
     });
+}
+
+bool isHtmlVoidElement(xmlNodePtr node) {
+    return isHtmlVoidName(epub::xml::nodeName(node));
+}
+
+// libxml2 serializes empty XML elements as <tag/>. WebKit parses skeleton and
+// fragment HTML with HTML rules where non-void self-closing tags are not
+// closed (an empty <title/> or <style/> can swallow the rest of the head).
+std::string expandEmptyElements(const std::string& html) {
+    std::string output;
+    output.reserve(html.size());
+    std::size_t cursor = 0;
+    while (cursor < html.size()) {
+        if (html[cursor] != '<') {
+            output.push_back(html[cursor++]);
+            continue;
+        }
+        if (cursor + 4 <= html.size() && html.compare(cursor, 4, "<!--") == 0) {
+            const std::size_t end = html.find("-->", cursor + 4);
+            if (end == std::string::npos) {
+                output.append(html, cursor, std::string::npos);
+                break;
+            }
+            output.append(html, cursor, end + 3 - cursor);
+            cursor = end + 3;
+            continue;
+        }
+        if (cursor + 1 >= html.size() || html[cursor + 1] == '!' ||
+            html[cursor + 1] == '?' || html[cursor + 1] == '/') {
+            const std::size_t end = html.find('>', cursor + 1);
+            if (end == std::string::npos) {
+                output.append(html, cursor, std::string::npos);
+                break;
+            }
+            output.append(html, cursor, end + 1 - cursor);
+            cursor = end + 1;
+            continue;
+        }
+        std::size_t end = cursor + 1;
+        char quote = 0;
+        while (end < html.size()) {
+            const char character = html[end];
+            if (quote != 0) {
+                if (character == quote) {
+                    quote = 0;
+                }
+            } else if (character == '"' || character == '\'') {
+                quote = character;
+            } else if (character == '>') {
+                break;
+            }
+            ++end;
+        }
+        if (end >= html.size()) {
+            output.append(html, cursor, std::string::npos);
+            break;
+        }
+        std::size_t slash = end;
+        while (slash > cursor + 1 &&
+               std::isspace(static_cast<unsigned char>(html[slash - 1])) != 0) {
+            --slash;
+        }
+        const bool selfClosing = slash > cursor + 1 && html[slash - 1] == '/';
+        std::size_t nameEnd = cursor + 1;
+        while (nameEnd < end && std::isspace(static_cast<unsigned char>(html[nameEnd])) == 0 &&
+               html[nameEnd] != '/' && html[nameEnd] != '>') {
+            ++nameEnd;
+        }
+        const std::string name =
+            epub::lowercaseAscii(html.substr(cursor + 1, nameEnd - cursor - 1));
+        if (selfClosing && !isHtmlVoidName(name)) {
+            std::size_t tagEnd = slash - 1;
+            while (tagEnd > nameEnd &&
+                   std::isspace(static_cast<unsigned char>(html[tagEnd - 1])) != 0) {
+                --tagEnd;
+            }
+            output.append(html, cursor, tagEnd - cursor);
+            output += "></";
+            output += name;
+            output += '>';
+        } else {
+            output.append(html, cursor, end + 1 - cursor);
+        }
+        cursor = end + 1;
+    }
+    return output;
 }
 
 void assignAidAttributes(xmlNodePtr node, std::uint64_t& nextAid) {
@@ -324,16 +410,16 @@ ContentDocument parseContentDocument(const std::string& archivePath,
                reinterpret_cast<const xmlChar*>(result.placeholderId.c_str()));
     assignAidAttributes(body->children, nextAid);
 
-    result.fragment = serializeChildren(document.get(), body);
+    result.fragment = expandEmptyElements(serializeChildren(document.get(), body));
     if (epub::trimAscii(result.fragment).empty()) {
-        result.fragment = "<span/>";
+        result.fragment = "<span></span>";
     }
 
     std::ostringstream skeleton;
     skeleton << "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
              << "<html xmlns=\"http://www.w3.org/1999/xhtml\"><head>";
     if (head != nullptr) {
-        skeleton << serializeChildren(document.get(), head);
+        skeleton << expandEmptyElements(serializeChildren(document.get(), head));
     }
     skeleton << "</head><body aid=\"" << escapeAttribute(result.placeholderId) << "\"";
     const char* copiedAttributes[] = {"class", "style", "lang", "dir"};

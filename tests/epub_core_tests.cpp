@@ -436,7 +436,7 @@ void testAddressableElementLimit() {
         [](const std::string&, const std::string&) { return std::string(); },
         [](const std::string&) { return std::string(); });
     checkEqual(empty.placeholderId, std::string("0"), "first placeholder did not start at zero");
-    checkEqual(empty.fragment, std::string("<span/>"), "empty body lost its renderable fragment");
+    checkEqual(empty.fragment, std::string("<span></span>"), "empty body lost its renderable fragment");
     checkEqual(empty.skeleton.substr(empty.fragmentInsertionOffset),
                std::string("</body></html>"),
                "empty body insertion offset changed");
