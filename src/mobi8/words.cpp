@@ -120,7 +120,7 @@ private:
             std::size_t wordHigh = content.wordIndex.size();
             while (wordLow < wordHigh) {
                 const std::size_t middle = wordLow + (wordHigh - wordLow) / 2;
-                if (content.wordIndex[middle].end <= local) {
+                if (content.wordIndex[middle].endOffset() <= local) {
                     wordLow = middle + 1;
                 } else {
                     wordHigh = middle;
@@ -164,7 +164,7 @@ private:
             std::size_t wordHigh = content.wordIndex.size();
             while (wordLow < wordHigh) {
                 const std::size_t middle = wordLow + (wordHigh - wordLow) / 2;
-                if (content.wordIndex[middle].start <= local) {
+                if (content.wordIndex[middle].startOffset() <= local) {
                     wordLow = middle + 1;
                 } else {
                     wordHigh = middle;

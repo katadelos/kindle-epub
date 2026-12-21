@@ -225,11 +225,10 @@ void extractText(ContentDocument& result) {
             word.leadingSpace = pendingSpace;
             pendingSpace = false;
             hasContent = true;
-            WordIndex indexed;
-            indexed.start = static_cast<std::uint32_t>(word.position);
-            indexed.end = static_cast<std::uint32_t>(word.endPosition);
-            indexed.leadingSpace = word.leadingSpace;
-            result.wordIndex.push_back(indexed);
+            result.wordIndex.push_back(WordIndex::make(
+                static_cast<std::uint32_t>(word.position),
+                static_cast<std::uint32_t>(word.endPosition),
+                word.leadingSpace));
             continue;
         }
 
@@ -243,7 +242,7 @@ void extractText(ContentDocument& result) {
 
 } // namespace
 void indexDocumentAnchors(ContentDocument& document) {
-    if (document.fragment.size() > 0xffffffffULL) {
+    if (document.fragment.size() > WordIndex::kMaxOffset) {
         throw epub::Error(epub::ErrorCode::LimitExceeded,
                           "EPUB content document exceeds the word-index limit");
     }
@@ -266,15 +265,17 @@ std::string wordText(const ContentDocument& document, std::size_t index) {
         throw epub::Error(epub::ErrorCode::LimitExceeded, "word index is out of range");
     }
     const WordIndex& indexed = document.wordIndex[index];
+    const std::uint32_t start = indexed.startOffset();
+    const std::uint32_t end = indexed.endOffset();
     std::string text;
-    std::size_t cursor = indexed.start;
-    while (cursor < indexed.end) {
+    std::size_t cursor = start;
+    while (cursor < end) {
         if (document.fragment[cursor] == '&') {
             std::string decoded;
             bool whitespace = false;
             const std::size_t entityEnd =
                 decodeTextEntity(document.fragment, cursor, decoded, whitespace);
-            if (entityEnd != std::string::npos && entityEnd <= indexed.end && !whitespace) {
+            if (entityEnd != std::string::npos && entityEnd <= end && !whitespace) {
                 text += decoded;
                 cursor = entityEnd;
                 continue;
@@ -293,9 +294,9 @@ Word wordAt(const ContentDocument& document, std::size_t index) {
     const WordIndex& indexed = document.wordIndex[index];
     Word word;
     word.text = wordText(document, index);
-    word.position = document.startPosition + indexed.start;
-    word.endPosition = document.startPosition + indexed.end;
-    word.leadingSpace = indexed.leadingSpace;
+    word.position = document.startPosition + indexed.startOffset();
+    word.endPosition = document.startPosition + indexed.endOffset();
+    word.leadingSpace = indexed.leadingSpace();
     return word;
 }
 } // namespace reader

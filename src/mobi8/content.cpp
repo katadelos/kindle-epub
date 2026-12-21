@@ -118,7 +118,7 @@ std::string extractWordText(const reader::Book& book, std::uint64_t start, std::
             std::size_t high = document.wordIndex.size();
             while (low < high) {
                 const std::size_t middle = low + (high - low) / 2;
-                if (document.wordIndex[middle].end <= localStart) {
+                if (document.wordIndex[middle].endOffset() <= localStart) {
                     low = middle + 1;
                 } else {
                     high = middle;
@@ -128,10 +128,10 @@ std::string extractWordText(const reader::Book& book, std::uint64_t start, std::
         }
         for (; wordIndex < document.wordIndex.size(); ++wordIndex) {
             const reader::WordIndex& word = document.wordIndex[wordIndex];
-            if (document.startPosition + word.start >= end) {
+            if (document.startPosition + word.startOffset() >= end) {
                 break;
             }
-            if (!result.empty() && word.leadingSpace) {
+            if (!result.empty() && word.leadingSpace()) {
                 result.push_back(' ');
             }
             result += reader::wordText(document, wordIndex);

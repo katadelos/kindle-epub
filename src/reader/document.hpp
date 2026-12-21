@@ -19,13 +19,36 @@ struct Word {
 };
 
 // Compact word record: offsets are byte positions in the serialized fragment.
-// Word text is decoded on demand so large books do not retain millions of
-// separately allocated strings.
+// The high bit of start stores whether whitespace preceded the word, keeping
+// the record at 8 bytes. Word text is decoded on demand so large books do not
+// retain millions of separately allocated strings.
 struct WordIndex {
+    static constexpr std::uint32_t kLeadingSpace = 0x80000000U;
+    static constexpr std::uint32_t kMaxOffset = 0x7fffffffU;
+
+    static WordIndex make(std::uint32_t start,
+                          std::uint32_t end,
+                          bool leadingSpace) {
+        WordIndex indexed;
+        indexed.start = start | (leadingSpace ? kLeadingSpace : 0U);
+        indexed.end = end;
+        return indexed;
+    }
+
+    std::uint32_t startOffset() const {
+        return start & kMaxOffset;
+    }
+    std::uint32_t endOffset() const {
+        return end;
+    }
+    bool leadingSpace() const {
+        return (start & kLeadingSpace) != 0U;
+    }
+
     std::uint32_t start = 0;
     std::uint32_t end = 0;
-    bool leadingSpace = false;
 };
+static_assert(sizeof(WordIndex) == 8, "WordIndex must remain compact");
 
 struct ContentDocument {
     std::string path;
