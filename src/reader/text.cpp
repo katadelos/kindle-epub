@@ -1,4 +1,5 @@
 #include "reader/text.hpp"
+#include "epub/error.hpp"
 #include "epub/path.hpp"
 #include <cctype>
 #include <cstdlib>
@@ -187,9 +188,10 @@ Word readWord(const std::string& html, std::size_t& cursor) {
     return word;
 }
 
-void extractText(ContentDocument& result) {
+void extractText(LoadedDocument& result) {
     const std::string& html = result.fragment;
     bool pendingSpace = false;
+    bool hasContent = false;
     std::size_t cursor = 0;
     while (cursor < html.size()) {
         if (html[cursor] == '<') {
@@ -197,12 +199,12 @@ void extractText(ContentDocument& result) {
             if (end == std::string::npos) {
                 break;
             }
-            pendingSpace = !result.plainText.empty();
+            pendingSpace = hasContent;
             cursor = end + 1;
             continue;
         }
         if (std::isspace(static_cast<unsigned char>(html[cursor])) != 0) {
-            pendingSpace = !result.plainText.empty();
+            pendingSpace = hasContent;
             ++cursor;
             continue;
         }
@@ -212,7 +214,7 @@ void extractText(ContentDocument& result) {
             bool whitespace = false;
             const std::size_t entityEnd = decodeTextEntity(html, cursor, decoded, whitespace);
             if (entityEnd != std::string::npos && whitespace) {
-                pendingSpace = !result.plainText.empty();
+                pendingSpace = hasContent;
                 cursor = entityEnd;
                 continue;
             }
@@ -221,31 +223,81 @@ void extractText(ContentDocument& result) {
         Word word = readWord(html, cursor);
         if (!word.text.empty()) {
             word.leadingSpace = pendingSpace;
-            if (pendingSpace && !result.plainText.empty()) {
-                result.plainText.push_back(' ');
-            }
             pendingSpace = false;
-            result.plainText += word.text;
-            result.words.push_back(std::move(word));
+            hasContent = true;
+            result.wordIndex.push_back(WordIndex::make(
+                static_cast<std::uint32_t>(word.position),
+                static_cast<std::uint32_t>(word.endPosition),
+                word.leadingSpace));
             continue;
         }
 
-        if (pendingSpace && !result.plainText.empty()) {
-            result.plainText.push_back(' ');
+        if (pendingSpace) {
             pendingSpace = false;
         }
-        result.plainText.push_back(html[cursor]);
+        hasContent = true;
         ++cursor;
     }
 }
 
 } // namespace
-void indexDocumentText(ContentDocument& document) {
+void indexDocumentAnchors(ContentDocument& document, const std::string& fragment) {
+    if (fragment.size() > WordIndex::kMaxOffset) {
+        throw epub::Error(epub::ErrorCode::LimitExceeded,
+                          "EPUB content document exceeds the word-index limit");
+    }
     document.anchorOffsets.clear();
-    document.plainText.clear();
-    document.words.clear();
-    extractAnchors(document.fragment, document.anchorOffsets);
-    extractText(document);
+    extractAnchors(fragment, document.anchorOffsets);
+}
+
+void indexDocumentText(ContentDocument& document, LoadedDocument& content) {
+    indexDocumentAnchors(document, content.fragment);
+    content.wordIndex.clear();
+    extractText(content);
+}
+
+std::size_t wordCount(const LoadedDocument& content) {
+    return content.wordIndex.size();
+}
+
+std::string wordText(const LoadedDocument& content, std::size_t index) {
+    if (index >= content.wordIndex.size()) {
+        throw epub::Error(epub::ErrorCode::LimitExceeded, "word index is out of range");
+    }
+    const WordIndex& indexed = content.wordIndex[index];
+    const std::uint32_t start = indexed.startOffset();
+    const std::uint32_t end = indexed.endOffset();
+    std::string text;
+    std::size_t cursor = start;
+    while (cursor < end) {
+        if (content.fragment[cursor] == '&') {
+            std::string decoded;
+            bool whitespace = false;
+            const std::size_t entityEnd =
+                decodeTextEntity(content.fragment, cursor, decoded, whitespace);
+            if (entityEnd != std::string::npos && entityEnd <= end && !whitespace) {
+                text += decoded;
+                cursor = entityEnd;
+                continue;
+            }
+        }
+        text.push_back(content.fragment[cursor]);
+        ++cursor;
+    }
+    return text;
+}
+
+Word wordAt(const ContentDocument& document, const LoadedDocument& content, std::size_t index) {
+    if (index >= content.wordIndex.size()) {
+        throw epub::Error(epub::ErrorCode::LimitExceeded, "word index is out of range");
+    }
+    const WordIndex& indexed = content.wordIndex[index];
+    Word word;
+    word.text = wordText(content, index);
+    word.position = document.startPosition + indexed.startOffset();
+    word.endPosition = document.startPosition + indexed.endOffset();
+    word.leadingSpace = indexed.leadingSpace();
+    return word;
 }
 } // namespace reader
 

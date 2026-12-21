@@ -102,7 +102,12 @@ if(EPUB_DEVICE_BUILD)
         IMPORTED_LOCATION "${EPUB_LIBZIP_ARCHIVE}"
         INTERFACE_INCLUDE_DIRECTORIES "${LIBZIP_INCLUDE_DIRS}"
         INTERFACE_LINK_LIBRARIES ZLIB::ZLIB)
-    target_link_options(epub_compile_options INTERFACE -Wl,--exclude-libs,ALL)
+    # Device processes drop LD_LIBRARY_PATH; resolve the SDK libstdc++ and
+    # dependency libraries through the runtime link tree instead of the
+    # firmware libraries.
+    target_link_options(epub_compile_options INTERFACE
+        -Wl,--exclude-libs,ALL
+        "-Wl,--enable-new-dtags,-rpath,/var/run/eink-sdk/usr/lib:/var/run/eink-sdk/lib")
     set(EPUB_ZIP_LIBRARY epub_zip)
 else()
     pkg_check_modules(LIBZIP REQUIRED IMPORTED_TARGET libzip>=1.11.4)
@@ -223,6 +228,7 @@ endif()
 
 set(EPUB_MOBI8_SOURCES
     src/mobi8/model.cpp
+    src/mobi8/background.cpp
     src/mobi8/content.cpp
     src/mobi8/fragments.cpp
     src/mobi8/words.cpp

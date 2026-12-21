@@ -37,6 +37,14 @@ std::string runPath(const std::string& name) {
     return std::string(kRunDirectory) + '/' + name;
 }
 
+void reportProgress(unsigned percent, const std::string& message) {
+    try {
+        writeText(runPath("progress"), std::to_string(percent) + "\n" + message + "\n");
+    } catch (const std::exception&) {
+        // The launcher's progress display is advisory and must not abort activation.
+    }
+}
+
 bool nonemptyFile(const std::string& path) {
     struct stat information{};
     return stat(path.c_str(), &information) == 0 && S_ISREG(information.st_mode) &&
@@ -150,6 +158,7 @@ void prepareJava(RuntimeSelection& selection) {
     if (selection.javaMode == JavaMode::None) {
         return;
     }
+    reportProgress(15, "Preparing Java reader hooks...");
     if (selection.manager == ServiceManager::Pmond) {
         // The stock launcher uses pidof while publishing cvm.pid. Discovery must wait for it.
         waitUntil(kOwnerTimeout, "Stock Java launcher did not publish its VM PID.", [] {
@@ -174,6 +183,7 @@ void prepareJava(RuntimeSelection& selection) {
     if (!nonemptyFile(runPath("prepare/java/replacement.class"))) {
         throw std::runtime_error("Java discovery did not produce a replacement.");
     }
+    reportProgress(28, "Probing Java reader class...");
     const auto probe =
         runCommand({selection.javaExecutable,
                     "-agentpath:" + selection.payload +
@@ -519,7 +529,9 @@ void activateUpstart(const RuntimeSelection& selection) {
             restart.push_back(variable.first + '=' + variable.second);
         }
         stopKpp();
+        reportProgress(50, "Restarting system framework (~1 min)...");
         checkedCommand(restart);
+        reportProgress(70, "Waiting for system framework...");
         if (!selection.kppLibrary.empty()) {
             waitFramework();
         }
@@ -532,6 +544,9 @@ void activateUpstart(const RuntimeSelection& selection) {
             continue;
         }
         waitJob(job);
+        if (webreader) {
+            reportProgress(75, "Starting WebReader...");
+        }
         std::string hookMarker;
         if (!webreader || selection.nativeProfile == "k4") {
             prepareHook(job);
@@ -580,9 +595,11 @@ void verifyJava(const RuntimeSelection& selection) {
 
 void verifyActivation(const RuntimeSelection& selection) {
     if (selection.javaMode != JavaMode::None) {
+        reportProgress(85, "Waiting for framework startup...");
         verifyJava(selection);
     }
     if (selection.hasWebreader) {
+        reportProgress(90, "Starting WebReader...");
         waitUntil(kReaderTimeout, "WebReader did not load the EPUB library.", [&selection] {
             return mapped({"webreader"}, selection.readerLibrary);
         });
@@ -692,18 +709,22 @@ void activate(const std::string& payload) {
         throw std::runtime_error("Cannot set runtime directory permissions.");
     }
     ensureDirectory(std::string(kStateDirectory) + "/activation");
+    reportProgress(5, "Checking device runtime...");
     prepareJava(selection);
+    reportProgress(35, "Starting catalogue service...");
     writeSelection(selection);
     snapshotProcesses();
     startWorker(selection);
     registerCatalogue(selection);
     snapshotToggles(selection);
+    reportProgress(45, "Switching reading services...");
     if (selection.manager == ServiceManager::Pmond) {
         activatePmond(selection);
     } else {
         activateUpstart(selection);
     }
     verifyActivation(selection);
+    reportProgress(100, "Native EPUB is ready.");
     writeText(runPath("active"), "");
     std::cout << "Runtime active: Java=" << javaModeName(selection.javaMode)
               << " catalogue=" << catalogueName(selection.backend) << '\n';

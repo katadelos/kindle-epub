@@ -1,5 +1,6 @@
 #include "epub/error.hpp"
 #include "providers.hpp"
+#include "reader/text.hpp"
 #include "support.hpp"
 
 #include <algorithm>
@@ -57,9 +58,33 @@ private:
     std::uint64_t end_;
 };
 
+std::size_t firstDocumentEndingAfter(const std::vector<reader::ContentDocument>& documents,
+                                    std::uint64_t position) {
+    std::size_t low = 0;
+    std::size_t high = documents.size();
+    while (low < high) {
+        const std::size_t middle = low + (high - low) / 2;
+        if (documents[middle].endPosition <= position) {
+            low = middle + 1;
+        } else {
+            high = middle;
+        }
+    }
+    return low;
+}
+
 std::string extractMarkup(const reader::Book& book, std::uint64_t start, std::uint64_t end) {
     std::string result;
-    for (const auto& document : book.documents()) {
+    if (start >= end) {
+        return result;
+    }
+    const std::vector<reader::ContentDocument>& documents = book.documents();
+    for (std::size_t index = firstDocumentEndingAfter(documents, start);
+         index < documents.size() && documents[index].startPosition < end;
+         ++index) {
+        const std::shared_ptr<const reader::LoadedDocument> content =
+            book.loadDocument(index);
+        const reader::ContentDocument& document = documents[index];
         const std::uint64_t overlapStart = std::max(start, document.startPosition);
         const std::uint64_t overlapEnd = std::min(end, document.endPosition);
         if (overlapStart >= overlapEnd) {
@@ -68,23 +93,50 @@ std::string extractMarkup(const reader::Book& book, std::uint64_t start, std::ui
         const std::size_t localStart =
             static_cast<std::size_t>(overlapStart - document.startPosition);
         const std::size_t length = static_cast<std::size_t>(overlapEnd - overlapStart);
-        result.append(document.fragment, localStart, length);
+        result.append(content->fragment, localStart, length);
     }
     return result;
 }
 
 std::string extractWordText(const reader::Book& book, std::uint64_t start, std::uint64_t end) {
     std::string result;
-    for (const auto& document : book.documents()) {
-        const std::vector<reader::Word>& words = document.words;
-        for (const auto& word : words) {
-            if (word.endPosition <= start || word.position >= end) {
-                continue;
+    if (start >= end) {
+        return result;
+    }
+    const std::vector<reader::ContentDocument>& documents = book.documents();
+    for (std::size_t documentIndex = firstDocumentEndingAfter(documents, start);
+         documentIndex < documents.size() && documents[documentIndex].startPosition < end;
+         ++documentIndex) {
+        const std::shared_ptr<const reader::LoadedDocument> content =
+            book.loadDocument(documentIndex);
+        const reader::ContentDocument& document = documents[documentIndex];
+        if (content->wordIndex.empty()) {
+            continue;
+        }
+        std::size_t wordIndex = 0;
+        if (start > document.startPosition) {
+            const std::uint64_t localStart = start - document.startPosition;
+            std::size_t low = 0;
+            std::size_t high = content->wordIndex.size();
+            while (low < high) {
+                const std::size_t middle = low + (high - low) / 2;
+                if (content->wordIndex[middle].endOffset() <= localStart) {
+                    low = middle + 1;
+                } else {
+                    high = middle;
+                }
             }
-            if (!result.empty() && word.leadingSpace) {
+            wordIndex = low;
+        }
+        for (; wordIndex < content->wordIndex.size(); ++wordIndex) {
+            const reader::WordIndex& word = content->wordIndex[wordIndex];
+            if (document.startPosition + word.startOffset() >= end) {
+                break;
+            }
+            if (!result.empty() && word.leadingSpace()) {
                 result.push_back(' ');
             }
-            result += word.text;
+            result += reader::wordText(*content, wordIndex);
         }
     }
     return result;
@@ -108,6 +160,7 @@ public:
         try {
             const reader::ContentDocument& document = book_->documentForPosition(position);
             const std::size_t index = document.index;
+            book_->loadDocument(index);
             EPUB_TRACE(LOG_INFO,
                        "getFragment position=%lu -> index=%lu id=%lu range=%lu-%lu",
                        position,
@@ -137,10 +190,12 @@ public:
             output.reset();
             return Mobi8SDK::LOOKUP_STRING_NOT_FOUND;
         }
+        const std::shared_ptr<const reader::LoadedDocument> content =
+            book_->loadDocument(skeletonId);
         EPUB_TRACE(LOG_INFO,
                    "getSkeleton id=%lu -> %lu bytes",
                    skeletonId,
-                   nativePosition(book_->documents()[skeletonId].skeleton.size()));
+                   nativePosition(content->skeleton.size()));
         output = makeSkeleton(book_, skeletonId);
         return SUCCESS;
     }
@@ -161,7 +216,7 @@ public:
                        requestedId.c_str(),
                        resource.id.c_str(),
                        resource.mediaType.c_str(),
-                       nativePosition(resource.bytes.size()),
+                       nativePosition(resource.bytes ? resource.bytes->size() : 0),
                        static_cast<unsigned int>(SUCCESS));
             output = makeResource(resource, requestedId);
             return SUCCESS;

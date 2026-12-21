@@ -183,6 +183,45 @@ Entries epub3Entries() {
     return entries;
 }
 
+Entries largeSpineEntries(std::size_t count, std::size_t chapterBytes) {
+    Entries entries;
+    entries.push_back(std::make_pair("mimetype", "application/epub+zip"));
+    entries.push_back(
+        std::make_pair("META-INF/container.xml",
+                       "<?xml version=\"1.0\"?>"
+                       "<container xmlns=\"urn:oasis:names:tc:opendocument:xmlns:container\" "
+                       "version=\"1.0\"><rootfiles><rootfile full-path=\"OPS/package.opf\" "
+                       "media-type=\"application/oebps-package+xml\"/></rootfiles></container>"));
+    std::string manifest;
+    std::string spine;
+    for (std::size_t i = 0; i < count; ++i) {
+        const std::string id = "c" + std::to_string(i);
+        manifest += "<item id=\"" + id + "\" href=\"Text/" + id +
+                    ".xhtml\" media-type=\"application/xhtml+xml\"/>";
+        spine += "<itemref idref=\"" + id + "\"/>";
+    }
+    entries.push_back(std::make_pair(
+        "OPS/package.opf",
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+        "<package xmlns=\"http://www.idpf.org/2007/opf\" version=\"3.0\" "
+        "unique-identifier=\"book-id\"><metadata "
+        "xmlns:dc=\"http://purl.org/dc/elements/1.1/\">"
+        "<dc:identifier id=\"book-id\">urn:test:large-spine</dc:identifier>"
+        "<dc:title>Large Spine</dc:title><dc:language>en</dc:language>"
+        "</metadata><manifest>" +
+            manifest +
+            "</manifest><spine>" + spine + "</spine></package>"));
+    for (std::size_t i = 0; i < count; ++i) {
+        const std::string id = "c" + std::to_string(i);
+        std::string chapter = "<html xmlns=\"http://www.w3.org/1999/xhtml\"><head><title>" +
+                              id + "</title></head><body><p>";
+        chapter.append(chapterBytes, 'x');
+        chapter += "</p></body></html>";
+        entries.push_back(std::make_pair("OPS/Text/" + id + ".xhtml", chapter));
+    }
+    return entries;
+}
+
 Entries epub2Entries() {
     Entries entries;
     entries.push_back(std::make_pair("mimetype", "application/epub+zip"));
@@ -262,44 +301,46 @@ void testEpub3Model() {
     checkEqual(book->documents().size(), std::size_t(2), "spine document count mismatch");
     check(book->size() > 0, "book byte-position space is empty");
 
+    const std::shared_ptr<const reader::LoadedDocument> firstContent = book->loadDocument(0);
+    const std::shared_ptr<const reader::LoadedDocument> secondContent = book->loadDocument(1);
     const reader::ContentDocument& first = book->documents()[0];
     const reader::ContentDocument& second = book->documents()[1];
-    check(first.skeleton.find("<body aid=\"0\"") != std::string::npos,
+    check(firstContent->skeleton.find("<body aid=\"0\"") != std::string::npos,
           "skeleton placeholder is absent");
-    check(first.skeleton.find("kindle:flow:") != std::string::npos,
+    check(firstContent->skeleton.find("kindle:flow:") != std::string::npos,
           "stylesheet URL was not mapped to a native resource ID");
-    check(first.fragment.find("kindle:embed:") != std::string::npos,
+    check(firstContent->fragment.find("kindle:embed:") != std::string::npos,
           "image URL was not mapped to a native resource ID");
-    check(first.fragment.find("kindle:epub-link:") != std::string::npos,
+    check(firstContent->fragment.find("kindle:epub-link:") != std::string::npos,
           "internal link was not mapped to a native link ID");
-    const std::size_t breakStart = first.fragment.find("<br");
-    const std::size_t breakEnd = first.fragment.find("/>", breakStart);
-    const std::size_t imageStart = first.fragment.find("<img");
-    const std::size_t imageEnd = first.fragment.find("/>", imageStart);
-    const std::size_t anchorStart = first.fragment.find("<a ");
-    const std::size_t anchorEnd = first.fragment.find('>', anchorStart);
+    const std::size_t breakStart = firstContent->fragment.find("<br");
+    const std::size_t breakEnd = firstContent->fragment.find("/>", breakStart);
+    const std::size_t imageStart = firstContent->fragment.find("<img");
+    const std::size_t imageEnd = firstContent->fragment.find("/>", imageStart);
+    const std::size_t anchorStart = firstContent->fragment.find("<a ");
+    const std::size_t anchorEnd = firstContent->fragment.find('>', anchorStart);
     check(breakStart != std::string::npos && breakEnd != std::string::npos &&
-              first.fragment.substr(breakStart, breakEnd - breakStart).find("aid=") ==
+              firstContent->fragment.substr(breakStart, breakEnd - breakStart).find("aid=") ==
                   std::string::npos,
           "void br element consumed an AID");
     check(imageStart != std::string::npos && imageEnd != std::string::npos &&
-              first.fragment.substr(imageStart, imageEnd - imageStart).find("aid=") ==
+              firstContent->fragment.substr(imageStart, imageEnd - imageStart).find("aid=") ==
                   std::string::npos,
           "void img element consumed an AID");
     check(anchorStart != std::string::npos && anchorEnd != std::string::npos &&
-              first.fragment.substr(anchorStart, anchorEnd - anchorStart).find("aid=\"3\"") !=
+              firstContent->fragment.substr(anchorStart, anchorEnd - anchorStart).find("aid=\"3\"") !=
                   std::string::npos,
           "void elements shifted the next addressable AID");
     checkEqual(second.placeholderId,
                std::string("4"),
                "spine documents did not share one addressable element sequence");
-    check(first.fragment.find("danger") == std::string::npos,
+    check(firstContent->fragment.find("danger") == std::string::npos,
           "script content survived sanitization");
-    check(first.skeleton.find("onclick") == std::string::npos,
+    check(firstContent->skeleton.find("onclick") == std::string::npos,
           "event handler survived sanitization");
-    check(first.skeleton.find("display: block") != std::string::npos,
+    check(firstContent->skeleton.find("display: block") != std::string::npos,
           "embedded stylesheet retained a pagination-hostile flex display");
-    check(first.fragment.find("display: inline-block") != std::string::npos,
+    check(firstContent->fragment.find("display: inline-block") != std::string::npos,
           "inline style retained a pagination-hostile inline-flex display");
     check(first.endPosition < second.startPosition,
           "fixture did not retain its inter-fragment skeleton gap");
@@ -310,14 +351,14 @@ void testEpub3Model() {
     check(book->documentForPosition(second.startPosition).path == second.path,
           "position did not select the second spine document");
 
-    check(second.fragment.find("id=\"t&amp;arget\"") != std::string::npos,
+    check(secondContent->fragment.find("id=\"t&amp;arget\"") != std::string::npos,
           "fixture did not retain the escaped anchor attribute");
     const std::uint64_t target = book->positionForPath("OPS/Text/ch2.xhtml", "t&arget");
     check(target >= second.startPosition && target < second.endPosition,
           "anchor position is outside its document");
-    const std::size_t linkStart = first.fragment.find("kindle:epub-link:");
-    const std::size_t linkEnd = first.fragment.find('\"', linkStart);
-    const std::string linkUri = first.fragment.substr(linkStart, linkEnd - linkStart);
+    const std::size_t linkStart = firstContent->fragment.find("kindle:epub-link:");
+    const std::size_t linkEnd = firstContent->fragment.find('\"', linkStart);
+    const std::string linkUri = firstContent->fragment.substr(linkStart, linkEnd - linkStart);
     checkEqual(
         book->positionForLink(linkUri), target, "native link did not resolve to its byte position");
     bool missingLinkRejected = false;
@@ -340,7 +381,7 @@ void testEpub3Model() {
     }
     check(!cssId.empty() && !imageId.empty(), "resource IDs were not assigned");
     const reader::ResourceData css = book->readResource(cssId);
-    const std::string cssText(css.bytes.begin(), css.bytes.end());
+    const std::string cssText(css.bytes->begin(), css.bytes->end());
     check(cssText.find(imageId) != std::string::npos, "nested CSS resource URL was not rewritten");
     check(cssText.find("display: block") != std::string::npos &&
               cssText.find("display : inline-block") != std::string::npos &&
@@ -348,16 +389,21 @@ void testEpub3Model() {
               epub::lowercaseAscii(cssText).find("display : -webkit-inline-flex") ==
                   std::string::npos,
           "stylesheet retained a pagination-hostile flex display");
+    const reader::ResourceData cssAgain = book->readResource(cssId + "?mime=text/css");
+    check(cssAgain.bytes == css.bytes, "stylesheet cache did not reuse rewritten bytes");
     const reader::ResourceData image = book->readResource(imageId + "?mime=image/jpeg");
-    checkEqual(std::string(image.bytes.begin(), image.bytes.end()),
+    checkEqual(std::string(image.bytes->begin(), image.bytes->end()),
                std::string("JPEGDATA"),
                "resource bytes mismatch");
+    const reader::ResourceData imageAgain = book->readResource(imageId);
+    check(imageAgain.bytes == image.bytes, "resource cache did not reuse decoded bytes");
 
     bool sawNative = false;
-    for (std::size_t i = 0; i < first.words.size(); ++i) {
-        if (first.words[i].text == "native") {
+    for (std::size_t i = 0; i < reader::wordCount(*firstContent); ++i) {
+        const reader::Word word = reader::wordAt(first, *firstContent, i);
+        if (word.text == "native") {
             sawNative = true;
-            check(first.words[i].position >= first.startPosition, "word position is not global");
+            check(word.position >= first.startPosition, "word position is not global");
         }
     }
     check(sawNative, "word iterator model did not extract expected text");
@@ -369,26 +415,36 @@ void testEpub3Model() {
 
 void testTextOffsetsAndCssBoundaries() {
     reader::ContentDocument document;
-    document.fragment = "<p id=\"a&amp;b\"> one&amp;two &#160; caf\xc3\xa9&#x21; end.</p>";
-    reader::indexDocumentText(document);
-    checkEqual(document.plainText,
-               std::string("one&two caf\xc3\xa9! end."),
+    reader::LoadedDocument content;
+    content.fragment = "<p id=\"a&amp;b\"> one&amp;two &#160; caf\xc3\xa9&#x21; end.</p>";
+    reader::indexDocumentText(document, content);
+    std::string words;
+    for (std::size_t i = 0; i < reader::wordCount(content); ++i) {
+        const reader::Word word = reader::wordAt(document, content, i);
+        if (word.leadingSpace && !words.empty()) {
+            words.push_back(' ');
+        }
+        words += word.text;
+    }
+    checkEqual(words,
+               std::string("one&two caf\xc3\xa9! end"),
                "text indexing changed decoded words or spacing");
     checkEqual(document.anchorOffsets.at("a&b"),
                std::uint64_t(0),
                "decoded anchor lost its serialized tag offset");
-    checkEqual(document.words.size(), std::size_t(3), "entity text changed word boundaries");
-    const reader::Word& first = document.words[0];
+    checkEqual(reader::wordCount(content), std::size_t(3), "entity text changed word boundaries");
+    const reader::Word first = reader::wordAt(document, content, 0);
     checkEqual(first.position,
-               document.fragment.find("one&amp;two"),
+               content.fragment.find("one&amp;two"),
                "word start is not a serialized byte offset");
     checkEqual(first.endPosition,
-               document.fragment.find(" &#160;"),
+               content.fragment.find(" &#160;"),
                "entity expansion changed the word end offset");
-    checkEqual(document.words[1].endPosition,
-               document.fragment.find(" end."),
+    const reader::Word second = reader::wordAt(document, content, 1);
+    checkEqual(second.endPosition,
+               content.fragment.find(" end."),
                "UTF-8 or numeric entity changed the word end offset");
-    check(document.words[1].leadingSpace, "entity whitespace did not separate words");
+    check(second.leadingSpace, "entity whitespace did not separate words");
 
     checkEqual(reader::rewritePaginationCss(
                    "/* display:flex */ .x{DISPLAY:FLEX;display:-WEBKIT-INLINE-FLEX;"
@@ -427,9 +483,13 @@ void testAddressableElementLimit() {
         nextAid,
         [](const std::string&, const std::string&) { return std::string(); },
         [](const std::string&) { return std::string(); });
-    checkEqual(empty.placeholderId, std::string("0"), "first placeholder did not start at zero");
-    checkEqual(empty.fragment, std::string("<span/>"), "empty body lost its renderable fragment");
-    checkEqual(empty.skeleton.substr(empty.fragmentInsertionOffset),
+    checkEqual(empty.document.placeholderId,
+               std::string("0"),
+               "first placeholder did not start at zero");
+    checkEqual(empty.content->fragment,
+               std::string("<span></span>"),
+               "empty body lost its renderable fragment");
+    checkEqual(empty.content->skeleton.substr(empty.content->fragmentInsertionOffset),
                std::string("</body></html>"),
                "empty body insertion offset changed");
     checkEqual(nextAid, std::uint64_t(1), "empty body consumed extra addressable IDs");
@@ -570,6 +630,24 @@ void testPackageInputValidation() {
     check(rejected, "unsupported spine content escaped the package boundary");
 }
 
+void testLargeChapterCacheEviction() {
+    TemporaryFile fixture;
+    writeZip(fixture.path(), largeSpineEntries(8, 1500000), "deflate");
+    const std::shared_ptr<reader::Book> book = reader::Book::open(fixture.path());
+    const std::shared_ptr<const reader::LoadedDocument> first = book->loadDocument(0);
+    const std::string firstFragment = first->fragment;
+    check(firstFragment.size() > 1500000,
+          "large chapter fixture did not produce a large fragment");
+    for (std::size_t i = 1; i < book->documents().size(); ++i) {
+        const std::shared_ptr<const reader::LoadedDocument> loaded = book->loadDocument(i);
+        check(!loaded->fragment.empty(), "loaded chapter payload is empty");
+    }
+    const std::shared_ptr<const reader::LoadedDocument> reloaded = book->loadDocument(0);
+    check(reloaded != first, "chapter cache did not evict the oldest payload");
+    checkEqual(first->fragment, firstFragment, "evicted pinned payload was invalidated");
+    checkEqual(reloaded->fragment, firstFragment, "reloaded chapter payload changed");
+}
+
 void testDeflatedArchive() {
     TemporaryFile fixture;
     writeZip(fixture.path(), epub3Entries(), "deflate");
@@ -587,7 +665,7 @@ void testDeflatedArchive() {
     }
     check(!coverId.empty(), "deflated EPUB cover was not indexed");
     const reader::ResourceData cover = book->readResource(coverId);
-    checkEqual(std::string(cover.bytes.begin(), cover.bytes.end()),
+    checkEqual(std::string(cover.bytes->begin(), cover.bytes->end()),
                std::string("JPEGDATA"),
                "deflated EPUB resource mismatch");
 }
@@ -626,6 +704,7 @@ int main() {
         testArchiveCorruptionAndDuplicates();
         testPackageInputValidation();
         testDeflatedArchive();
+        testLargeChapterCacheEviction();
         testEpub2Ncx();
         std::cout << "epub_core_tests: all checks passed\n";
         return EXIT_SUCCESS;
