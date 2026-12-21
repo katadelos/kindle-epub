@@ -103,6 +103,10 @@ void registerBook(const std::shared_ptr<reader::Book>& book) {
     pthread_mutex_unlock(&loadedBooksMutex);
 }
 
+pthread_mutex_t managerCacheMutex = PTHREAD_MUTEX_INITIALIZER;
+std::string cachedManagerPath;
+ManagedPtr<IBookManager> cachedManager;
+
 } // namespace
 Mobi8SDK::Result createBookManager(Mobi8SDK::ManagedPtr<Mobi8SDK::IBookManager>& output,
                                    const char* path) {
@@ -130,6 +134,20 @@ Mobi8SDK::Result createBookManager(Mobi8SDK::ManagedPtr<Mobi8SDK::IBookManager>&
     BackgroundScope background;
     try {
         const std::string requestedPath(path);
+        {
+            pthread_mutex_lock(&managerCacheMutex);
+            if (cachedManager.get() != nullptr && cachedManagerPath == requestedPath) {
+                output = cachedManager;
+                pthread_mutex_unlock(&managerCacheMutex);
+                background.release();
+                return SUCCESS;
+            }
+            if (cachedManager.get() != nullptr) {
+                cachedManager.reset();
+                cachedManagerPath.clear();
+            }
+            pthread_mutex_unlock(&managerCacheMutex);
+        }
         releaseOtherBooks(requestedPath);
         const std::shared_ptr<reader::Book> opened = reader::Book::open(requestedPath);
         registerBook(opened);
@@ -144,6 +162,12 @@ Mobi8SDK::Result createBookManager(Mobi8SDK::ManagedPtr<Mobi8SDK::IBookManager>&
                    static_cast<unsigned long>(book->documents().size()),
                    nativePosition(book->size()));
         output.reset(new EpubBookManager(book));
+        {
+            pthread_mutex_lock(&managerCacheMutex);
+            cachedManagerPath = requestedPath;
+            cachedManager = output;
+            pthread_mutex_unlock(&managerCacheMutex);
+        }
         background.release();
         return SUCCESS;
     } catch (const std::bad_alloc&) {
