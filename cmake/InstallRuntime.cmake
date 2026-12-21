@@ -60,3 +60,8 @@ endforeach()
 if(TARGET kindle_epub_control)
     install(TARGETS kindle_epub_control RUNTIME DESTINATION bin COMPONENT Runtime)
 endif()
+
+install(FILES "${PROJECT_SOURCE_DIR}/integration/kindle-epub.sh"
+    DESTINATION share/kindle-epub/integration
+    PERMISSIONS ${epub_program_permissions}
+    COMPONENT Runtime)
