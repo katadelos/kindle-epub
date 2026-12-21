@@ -54,7 +54,7 @@ public:
             output.reset();
             return WORD_END;
         }
-        output.reset(new EpubWord(wordFor(documentIndex_, wordIndex_)));
+        output.reset(new EpubWord(currentWord()));
         advance();
         return SUCCESS;
     }
@@ -65,8 +65,7 @@ public:
             return Mobi8SDK::INVALID_INDEX;
         }
         for (int i = 0; i < count && valid_; ++i) {
-            output.push_back(ManagedPtr<IWord>(
-                new EpubWord(wordFor(documentIndex_, wordIndex_))));
+            output.push_back(ManagedPtr<IWord>(new EpubWord(currentWord())));
             advance();
         }
         return output.empty() && count != 0 ? WORD_END : SUCCESS;
@@ -88,6 +87,7 @@ public:
 
 private:
     void seek(std::uint64_t position) {
+        content_.reset();
         valid_ = forward_ ? findFirstAfter(position) : findLastAtOrBefore(position);
     }
 
@@ -114,6 +114,7 @@ private:
             if (metadata.startPosition > position) {
                 documentIndex_ = document;
                 wordIndex_ = 0;
+                content_ = content;
                 return true;
             }
             const std::uint64_t local = position - metadata.startPosition;
@@ -130,6 +131,7 @@ private:
             if (wordLow < content->wordIndex.size()) {
                 documentIndex_ = document;
                 wordIndex_ = wordLow;
+                content_ = content;
                 return true;
             }
         }
@@ -159,6 +161,7 @@ private:
             if (metadata.endPosition <= position) {
                 documentIndex_ = document - 1;
                 wordIndex_ = content->wordIndex.size() - 1;
+                content_ = content;
                 return true;
             }
             const std::uint64_t local = position - metadata.startPosition;
@@ -175,6 +178,7 @@ private:
             if (wordLow > 0) {
                 documentIndex_ = document - 1;
                 wordIndex_ = wordLow - 1;
+                content_ = content;
                 return true;
             }
         }
@@ -182,19 +186,20 @@ private:
     }
 
     void advance() {
+        if (!content_) {
+            valid_ = false;
+            return;
+        }
         const std::vector<reader::ContentDocument>& documents = book_->documents();
         if (forward_) {
-            const std::shared_ptr<const reader::LoadedDocument> current =
-                book_->loadDocument(documentIndex_);
-            if (wordIndex_ + 1 < current->wordIndex.size()) {
+            if (wordIndex_ + 1 < content_->wordIndex.size()) {
                 ++wordIndex_;
                 return;
             }
             for (std::size_t document = documentIndex_ + 1; document < documents.size();
                  ++document) {
-                const std::shared_ptr<const reader::LoadedDocument> content =
-                    book_->loadDocument(document);
-                if (!content->wordIndex.empty()) {
+                content_ = book_->loadDocument(document);
+                if (!content_->wordIndex.empty()) {
                     documentIndex_ = document;
                     wordIndex_ = 0;
                     return;
@@ -206,28 +211,27 @@ private:
                 return;
             }
             for (std::size_t document = documentIndex_; document > 0; --document) {
-                const std::shared_ptr<const reader::LoadedDocument> previous =
-                    book_->loadDocument(document - 1);
-                if (!previous->wordIndex.empty()) {
+                content_ = book_->loadDocument(document - 1);
+                if (!content_->wordIndex.empty()) {
                     documentIndex_ = document - 1;
-                    wordIndex_ = previous->wordIndex.size() - 1;
+                    wordIndex_ = content_->wordIndex.size() - 1;
                     return;
                 }
             }
         }
+        content_.reset();
         valid_ = false;
     }
 
-    reader::Word wordFor(std::size_t document, std::size_t index) const {
-        const std::shared_ptr<const reader::LoadedDocument> content =
-            book_->loadDocument(document);
-        return reader::wordAt(book_->documents()[document], *content, index);
+    reader::Word currentWord() const {
+        return reader::wordAt(book_->documents()[documentIndex_], *content_, wordIndex_);
     }
 
     std::shared_ptr<const reader::Book> book_;
     bool forward_;
     std::size_t documentIndex_{0};
     std::size_t wordIndex_{0};
+    std::shared_ptr<const reader::LoadedDocument> content_;
     bool valid_{false};
 };
 
