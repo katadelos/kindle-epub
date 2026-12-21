@@ -282,6 +282,36 @@ ContentDocument parseContentDocument(const std::string& archivePath,
         throw epub::Error(epub::ErrorCode::InvalidDocument,
                           "EPUB spine document has no body: " + archivePath);
     }
+    if (head == nullptr) {
+        head = xmlNewNode(nullptr, reinterpret_cast<const xmlChar*>("head"));
+        if (head == nullptr || xmlAddPrevSibling(body, head) == nullptr) {
+            throw epub::Error(epub::ErrorCode::InvalidDocument,
+                              "cannot create EPUB head element");
+        }
+    }
+    // WebReader fragLoader loops forever when a skeleton has an empty title
+    // element (for example serialized from <title></title> as <title/>).
+    xmlNodePtr title = epub::xml::findElement(head, "title");
+    if (title == nullptr) {
+        title = xmlNewNode(nullptr, reinterpret_cast<const xmlChar*>("title"));
+        if (title == nullptr) {
+            throw epub::Error(epub::ErrorCode::InvalidDocument,
+                              "cannot create EPUB title element");
+        }
+        xmlNodeSetContent(title, reinterpret_cast<const xmlChar*>("EPUB"));
+        xmlAddChild(head, title);
+    } else {
+        xmlChar* titleText = xmlNodeGetContent(title);
+        const bool emptyTitle =
+            titleText == nullptr ||
+            epub::trimAscii(reinterpret_cast<const char*>(titleText)).empty();
+        if (titleText != nullptr) {
+            xmlFree(titleText);
+        }
+        if (emptyTitle) {
+            xmlNodeSetContent(title, reinterpret_cast<const xmlChar*>("EPUB"));
+        }
+    }
 
     sanitizeAndRewrite(root, archivePath, internalLinkMapper, resourceLinkMapper);
 
