@@ -183,6 +183,45 @@ Entries epub3Entries() {
     return entries;
 }
 
+Entries largeSpineEntries(std::size_t count, std::size_t chapterBytes) {
+    Entries entries;
+    entries.push_back(std::make_pair("mimetype", "application/epub+zip"));
+    entries.push_back(
+        std::make_pair("META-INF/container.xml",
+                       "<?xml version=\"1.0\"?>"
+                       "<container xmlns=\"urn:oasis:names:tc:opendocument:xmlns:container\" "
+                       "version=\"1.0\"><rootfiles><rootfile full-path=\"OPS/package.opf\" "
+                       "media-type=\"application/oebps-package+xml\"/></rootfiles></container>"));
+    std::string manifest;
+    std::string spine;
+    for (std::size_t i = 0; i < count; ++i) {
+        const std::string id = "c" + std::to_string(i);
+        manifest += "<item id=\"" + id + "\" href=\"Text/" + id +
+                    ".xhtml\" media-type=\"application/xhtml+xml\"/>";
+        spine += "<itemref idref=\"" + id + "\"/>";
+    }
+    entries.push_back(std::make_pair(
+        "OPS/package.opf",
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+        "<package xmlns=\"http://www.idpf.org/2007/opf\" version=\"3.0\" "
+        "unique-identifier=\"book-id\"><metadata "
+        "xmlns:dc=\"http://purl.org/dc/elements/1.1/\">"
+        "<dc:identifier id=\"book-id\">urn:test:large-spine</dc:identifier>"
+        "<dc:title>Large Spine</dc:title><dc:language>en</dc:language>"
+        "</metadata><manifest>" +
+            manifest +
+            "</manifest><spine>" + spine + "</spine></package>"));
+    for (std::size_t i = 0; i < count; ++i) {
+        const std::string id = "c" + std::to_string(i);
+        std::string chapter = "<html xmlns=\"http://www.w3.org/1999/xhtml\"><head><title>" +
+                              id + "</title></head><body><p>";
+        chapter.append(chapterBytes, 'x');
+        chapter += "</p></body></html>";
+        entries.push_back(std::make_pair("OPS/Text/" + id + ".xhtml", chapter));
+    }
+    return entries;
+}
+
 Entries epub2Entries() {
     Entries entries;
     entries.push_back(std::make_pair("mimetype", "application/epub+zip"));
@@ -591,6 +630,24 @@ void testPackageInputValidation() {
     check(rejected, "unsupported spine content escaped the package boundary");
 }
 
+void testLargeChapterCacheEviction() {
+    TemporaryFile fixture;
+    writeZip(fixture.path(), largeSpineEntries(8, 1500000), "deflate");
+    const std::shared_ptr<reader::Book> book = reader::Book::open(fixture.path());
+    const std::shared_ptr<const reader::LoadedDocument> first = book->loadDocument(0);
+    const std::string firstFragment = first->fragment;
+    check(firstFragment.size() > 1500000,
+          "large chapter fixture did not produce a large fragment");
+    for (std::size_t i = 1; i < book->documents().size(); ++i) {
+        const std::shared_ptr<const reader::LoadedDocument> loaded = book->loadDocument(i);
+        check(!loaded->fragment.empty(), "loaded chapter payload is empty");
+    }
+    const std::shared_ptr<const reader::LoadedDocument> reloaded = book->loadDocument(0);
+    check(reloaded != first, "chapter cache did not evict the oldest payload");
+    checkEqual(first->fragment, firstFragment, "evicted pinned payload was invalidated");
+    checkEqual(reloaded->fragment, firstFragment, "reloaded chapter payload changed");
+}
+
 void testDeflatedArchive() {
     TemporaryFile fixture;
     writeZip(fixture.path(), epub3Entries(), "deflate");
@@ -647,6 +704,7 @@ int main() {
         testArchiveCorruptionAndDuplicates();
         testPackageInputValidation();
         testDeflatedArchive();
+        testLargeChapterCacheEviction();
         testEpub2Ncx();
         std::cout << "epub_core_tests: all checks passed\n";
         return EXIT_SUCCESS;
